@@ -79,6 +79,13 @@ const mini=(svg,s=16)=>svg.replace('<svg','<svg width="'+s+'" height="'+s+'"');
    BACKEND — Firebase או הדגמה מקומית, באותו ממשק
    ========================================================= */
 let api, authApi;
+function saveErrMsg(e){
+  const c=(e&&e.code)||'',m=String((e&&e.message)||'');
+  if(/permission-denied/.test(c))return '⚠ לא נשמר: אין הרשאה. נסו לצאת ולהיכנס שוב';
+  if(/exceeds the maximum|too large|maximum size/i.test(m))return '⚠ לא נשמר: המידע גדול מדי. דברו עם יקיר';
+  if(/unavailable|network|deadline/.test(c))return '⚠ לא נשמר: בעיית אינטרנט. נסו שוב';
+  return '⚠ לא נשמר. נסו שוב בעוד רגע';
+}
 function errMsg(e){
   const c=(e&&e.code)||'';
   if(/invalid-credential|wrong-password|user-not-found|invalid-login/.test(c))return 'המייל או הסיסמה לא נכונים';
@@ -98,14 +105,17 @@ if(!DEMO){
   const fs=firebase.firestore(), au=firebase.auth();
   try{fs.enablePersistence({synchronizeTabs:true}).catch(()=>{})}catch(e){}
   const onErr=e=>{console.error(e);const m=errMsg(e);if(m)toast(m)};
+  /* שמירה שנכשלה: תמיד הודעה ברורה. גם שגיאה מיידית (נתון ש-Firestore לא מקבל) נתפסת, לא רק דחייה מהשרת */
+  const onWErr=e=>{console.error(e);toast(saveErrMsg(e),'err')};
+  const w=f=>{try{return f().catch(onWErr)}catch(e){onWErr(e);return Promise.resolve()}};
   api={
     doc:(c,id,fn)=>fs.collection(c).doc(id).onSnapshot(s=>fn(s.exists?s.data():null),onErr),
     col:(c,fn)=>fs.collection(c).onSnapshot(s=>{const o={};s.forEach(d=>{o[d.id]=d.data()});fn(o)},onErr),
     photos:(owner,fn)=>fs.collection('photos').where('owner','==',owner).onSnapshot(s=>{const a=[];s.forEach(d=>a.push(Object.assign({id:d.id},d.data())));fn(a)},onErr),
-    set:(c,id,data)=>fs.collection(c).doc(id).set(data,{merge:true}).catch(onErr),
-    replace:(c,id,data)=>fs.collection(c).doc(id).set(data).catch(onErr),
-    del:(c,id)=>fs.collection(c).doc(id).delete().catch(onErr),
-    addPhoto:(owner,d,data)=>fs.collection('photos').add({owner,d,data}).catch(onErr),
+    set:(c,id,data)=>w(()=>fs.collection(c).doc(id).set(data,{merge:true})),
+    replace:(c,id,data)=>w(()=>fs.collection(c).doc(id).set(data)),
+    del:(c,id)=>w(()=>fs.collection(c).doc(id).delete()),
+    addPhoto:(owner,d,data)=>w(()=>fs.collection('photos').add({owner,d,data})),
     newId:()=>fs.collection('members').doc().id,
     gsign:(from,fn)=>fs.collection('gsign').where('d','>=',from).onSnapshot(s=>{const a=[];s.forEach(d=>a.push(Object.assign({id:d.id},d.data())));fn(a)},e=>{console.error(e);if(isCoach&&!gsErr){gsErr=1;toast('להרשמה לשיעורים צריך לעדכן את כללי האבטחה ב-Firebase')}})
   };
@@ -212,11 +222,11 @@ function newCoach(size,price,paid,color){
 /* =========================================================
    STATE
    ========================================================= */
-const MK=['name','phone','goal','email','wants','avatar','features','water','logs','body','food','exNotes','vids','live','wos','checkins','chJoin','payRep','health','cancels','eat','habits','review','ref','bday','requests','renewReq','joinedAt'];
-const CK=['approved','card','cardHistory','plan','sessions','color','offline','bill','rate','subStart','subPays','fb','ckfb','self','fmt','freq','disc','hpaper','fixed','fixedSkip','macro','cycle','refGiven'];
+const MK=['sat','name','phone','goal','email','wants','avatar','features','water','logs','body','food','exNotes','vids','live','wos','checkins','cardio','goals','feel','renewPay','planReq','dlReq','ideas','rec','steps','stepGoal','chJoin','payRep','health','cancels','eat','habits','review','ref','bday','requests','renewReq','joinedAt'];
+const CK=['approved','card','cardHistory','plan','sessions','color','offline','bill','rate','subStart','subPays','fb','ckfb','self','fmt','freq','disc','hpaper','fixed','fixedSkip','macro','mgoal','cycle','refGiven','planAt','planSnooze','dl','dlAt','dlSnooze'];
 const DB={pub:null,members:{},coach:{},photos:{},myM:undefined,myC:undefined,allLoaded:{m:false,c:false}};
 let user=null,isCoach=false,subs=[],photoSubs={},authReady=false,roleStarted={};
-const ui={role:null,tab:null,sel:null,day:today(),planIdx:0,progEx:null,bookDay:today(),wk:today(),authMode:'in',busy:false};
+const ui={role:null,tab:null,sel:null,day:today(),planIdx:0,progEx:null,per:today().slice(0,7),bookDay:today(),wk:today(),authMode:'in',busy:false};
 
 const DEF_PUB={days:[0,1,2,3,4,5],from:'06:00',to:'22:00',off:[],phone:''};
 const DEF_POL={cancel:false,hours:24,charge:true,fixed:false,weeks:4,wait:false},DEF_GROW={ref:false,gift:'אימון מתנה',rev:false,after:10};
@@ -229,10 +239,10 @@ function slotsFor(d){
 function norm(id){
   const m=DB.members[id]||{},c=DB.coach[id]||{};
   const t=Object.assign({id},clone(m),clone(c));
-  t.features=Object.assign({log:false,water:false,food:false,rm:false,cmp:false,report:false,nutri:false,habits:false},t.features||{});
+  t.features=Object.assign({log:false,water:false,food:false,rm:false,cmp:false,report:false,nutri:false,habits:false,steps:false},t.features||{});
   t.water=Object.assign({every:2,from:'08:00',to:'22:00'},t.water||{});
   t.exNotes=Object.assign({},t.exNotes||{});
-  ['logs','body','food','requests','sessions','plan','cardHistory','vids','subPays','wos','checkins','cancels','fixed','fixedSkip','eat'].forEach(k=>{if(!Array.isArray(t[k]))t[k]=[]});
+  ['logs','body','food','requests','sessions','plan','cardHistory','vids','subPays','wos','checkins','cancels','fixed','fixedSkip','eat','steps','ideas','rec'].forEach(k=>{if(!Array.isArray(t[k]))t[k]=[]});
   t.fb=Object.assign({},t.fb||{});t.ckfb=Object.assign({},t.ckfb||{});
   t.card=Object.assign({size:10,start:today(),price:0,paid:false,paidDate:''},t.card||{});
   t.name=t.name||'מתאמן';t.color=t.color??0;
@@ -240,7 +250,9 @@ function norm(id){
   return t;
 }
 const T=id=>(id&&(DB.members[id]||DB.coach[id]))?norm(id):null;
-function save(t,...keys){
+let offTold=0;
+function offNote(){if(!DEMO&&navigator.onLine===false&&Date.now()-offTold>60000){offTold=Date.now();setTimeout(()=>toast('אין אינטרנט כרגע. השינוי יישמר ברגע שהחיבור יחזור','err'),50)}}
+function save(t,...keys){offNote();
   const m={},c={};keys.forEach(k=>{if(MK.includes(k))m[k]=t[k]??null;else if(CK.includes(k))c[k]=t[k]??null});
   if(Object.keys(m).length){DB.members[t.id]=deepMerge(DB.members[t.id]||{},clone(m));api.set('members',t.id,m)}
   if(Object.keys(c).length){DB.coach[t.id]=deepMerge(DB.coach[t.id]||{},clone(c));api.set('coach',t.id,c)}
@@ -323,8 +335,95 @@ function achievements(t){
     B('att','מתמיד','90% הגעה, לפחות 10 אימונים',(att.c+att.m>=10&&att.pct>=90)?1:0,1),
     B('body','מדידה ראשונה','יודעים מאיפה מתחילים',t.body.length,1),
     B('photo','תמונה ראשונה','לפני שרואים את האחרי',ph,1)
-  ];
+  ].concat(stepMedals(t),recMedals(t));
   return {streak,best,done:n,prs,list,earned:list.filter(b=>b.earned)};
+}
+/* ---------- מסך תרגיל: מדיה (תמונה / לופ קצר), שרירים על הגוף, פרטים ---------- */
+const bodyMus=m=>{const o={};(m.s||[]).forEach(k=>o[k]=40);(m.p||[]).forEach(k=>o[k]=100);return o};
+const isVidUrl=u=>/\.(mp4|webm|mov|m4v)(\?|$)/i.test(u)||/\/video\/upload\//.test(u);
+function exMedia(e){
+  const u=e&&e.img;
+  if(u&&/^https?:\/\//i.test(u))return isVidUrl(u)?`<video class="ex-media" src="${esc(vidSrc(u))}" autoplay loop muted playsinline></video>`:`<img class="ex-media" src="${esc(u)}" alt="${esc(e.name)}" loading="lazy">`;
+  return '';
+}
+function exDetail(t,name){
+  const e=planEx(t,name)||{name,sets:'',reps:''},m=exMus(t,name),l=lastLog(t,name),my=t.exNotes[name],media=exMedia(e),mp=bodyMus(m);
+  const pills=[...(m.p||[]).map(k=>`<span class="mchip p">${MUSN[k]}</span>`),...(m.s||[]).map(k=>`<span class="mchip s">${MUSN[k]}</span>`)].join('');
+  const vid=e.video&&/^https?:\/\//i.test(e.video)&&embedUrl(e.video)?`<a class="btn btn-ghost btn-block" data-act="video" data-v="${esc(e.video)}" data-n="${esc(name)}" href="${esc(e.video)}" target="_blank" rel="noopener">${mini(I.play,16)} סרטון הדגמה מלא</a>`:'';
+  sheet(esc(name),`${media?`<div class="ex-hero">${media}</div>`:''}
+    <div class="ex-stats">${e.sets?`<div class="stat"><b class="num">${e.sets}×${esc(e.reps)}</b><span>סטים × חזרות</span></div>`:''}${hasKg(e)?`<div class="stat"><b class="num">${kgf(adjKg(t,e.kg))}</b><span>ק״ג</span></div>`:''}${l?`<div class="stat"><b class="num">${kgf(l.kg)}×${l.reps}</b><span>אחרון · ${fmtShort(l.d)}</span></div>`:''}</div>
+    ${e.note?`<div class="ex-note" style="margin:10px 0"><b>יקיר:</b> ${esc(e.note)}</div>`:''}${my?`<div class="ex-mynote" style="margin:10px 0"><b>ההערה שלי:</b> ${esc(my)}</div>`:''}
+    ${pills?`<div class="small muted" style="margin:14px 0 8px">השרירים שעובדים בתרגיל</div><div class="mus-pick">${pills}</div>${bodyMap(mp)}`:''}
+    <div class="stack" style="gap:8px;margin:12px 0">${vid}${isCoach?'':`<button type="button" class="btn btn-ghost btn-block" data-act="vidUp" data-v="${esc(name)}">${mini(I.cam,16)} צילום סרטון טכניקה ליקיר</button><button type="button" class="btn btn-ghost btn-block" data-act="exNote" data-v="${esc(name)}">${mini(I.edit,16)} הערה שלי על התרגיל</button>`}</div>`,()=>{},'סגירה');
+}
+/* ---------- "היום שלי": גוף במרכז ו-5 מדדים סביבו (שינה, צעדים, תזונה, מים, אימון) ---------- */
+function dayMetrics(t){
+  const d=today(),wk=[...Array(7)].map((_,i)=>addDays(d,-i)),ws=new Set(workouts(t).map(w=>w.d));
+  const st=stepsOn(t,d),g=stepGoal(t),wn=ls.get('yf-water-'+t.id+'-'+d,0),wg=Math.max(4,Math.round(((+t.water.to.slice(0,2))-(+t.water.from.slice(0,2)))/t.water.every)+1);
+  const es=eatOf(t,d),k=es.reduce((a,e)=>a+(+e.k||0),0),kc=+((t.macro||{}).kcal)||0,sl=habVal(t,d,'sleep');
+  const trained=ws.has(d)||(t.cardio||[]).some(c=>c.d===d)||!!(t.live&&t.live.ex.some(e=>e.sets.some(s=>s.done)))||t.sessions.some(s=>s.date===d&&s.st==='came'),wc=wk.filter(x=>ws.has(x)).length,tg=Math.max(2,Math.min(5,t.plan.length||3));
+  const r=kc&&k?k/kc:null;
+  return [
+    {id:'sleep',e:'😴',l:'שינה',v:sl!=null?kgf(sl)+' ש׳':'—',p:sl!=null?Math.min(1,sl/7):null,pos:'top:2%;inset-inline-start:2%'},
+    {id:'steps',e:'👟',l:'צעדים',v:st?st.toLocaleString('he-IL'):'—',p:st?Math.min(1,st/g):null,pos:'top:2%;inset-inline-end:2%'},
+    {id:'food',e:'🥗',l:'תזונה',v:k?k+' קק״ל':'—',p:r!=null?(r<=1?r:Math.max(0,1-(r-1)*2)):null,pos:'top:36%;inset-inline-start:0'},
+    {id:'water',e:'💧',l:'מים',v:wn?wn+'/'+wg:'—',p:wn?Math.min(1,wn/wg):null,pos:'top:36%;inset-inline-end:0'},
+    {id:'workout',e:'🏋️',l:'אימון',v:trained?'היום ✓':wc+'/'+tg,p:trained?1:Math.min(1,wc/tg),pos:'bottom:0;inset-inline-start:calc(50% - 32px)'}];
+}
+function dayBodyCard(t){
+  const M=dayMetrics(t),has=M.filter(x=>x.p!=null),score=has.length>1?Math.round(has.reduce((a,x)=>a+x.p,0)/has.length*100):null;
+  const w=workouts(t).find(x=>x.d===today()),pct=w?Object.fromEntries(w.mus):{};
+  const mx=Math.max(1,...Object.values(pct)),fig=`<svg class="dbody-fig" viewBox="0 0 100 220" role="img" aria-label="הגוף שלי היום"><g style="fill:#26262b">${SIL}</g>${BODY_F.map(([k,s])=>{const p=pct[k]||0;return `<g style="fill:${p?`rgba(238,108,51,${(.35+.65*p/mx).toFixed(2)})`:'#38383f'}">${s}</g>`}).join('')}</svg>`;
+  return `<div class="card dbody" style="margin-top:12px"><div class="row"><b class="grow">היום שלי</b><span class="dbody-score"><b class="num">${score==null?'—':score}</b><span class="small muted">${score==null?'מלאו עוד מדד':'ציון'}</span></span></div>
+  <div class="dbody-map"><div class="dbody-glow"></div>${fig}${M.map(x=>`<button type="button" class="dn ${x.p==null?'off':''}" style="${x.pos};--p:${Math.round((x.p||0)*100)}" data-act="dnTap" data-v="${x.id}" aria-label="${x.l}: ${x.v}"><span class="dn-r"><b>${x.e}</b></span><span class="dn-v num">${x.v}</span><span class="dn-l">${x.l}</span></button>`).join('')}</div>
+  <div class="small muted" style="text-align:center">לחיצה על מדד: עדכון מהיר. השרירים שעבדו היום מוארים בגוף.</div></div>`;
+}
+function sleepSheet(t){
+  const v=habVal(t,today(),'sleep');
+  sheet('שינה',`<p class="small muted" style="margin-top:0">כמה שעות ישנת הלילה? אפשר גם חצאים, למשל 6.5.</p>${fld('sl-h','שעות שינה','type="number" min="0" max="16" step="0.5" inputmode="decimal"',v??'')}`,fd=>{
+    const me=T(t.id),d=today(),val=fd['sl-h']===''?null:+fd['sl-h'];if(val!=null&&!(val>=0&&val<=16)){toast('כתבו מספר שעות תקין');return false}
+    me.habits=Object.assign({list:[]},me.habits,{log:habLog(me).filter(x=>!(x.d===d&&x.id==='sleep')&&x.d>=addDays(d,-60)).concat(val==null?[]:[{d,id:'sleep',v:val}])});save(me,'habits');toast('נשמר');
+  },'שמירה');
+}
+/* ---------- צעדים: members.steps [{d,n}], members.stepGoal. הזנה ידנית (אפליקציית הבריאות/צעדים בטלפון) + מדליות ---------- */
+const stepGoal=t=>+t.stepGoal||8000;
+const stepsOn=(t,d)=>{const e=t.steps.find(x=>x.d===d);return e?+e.n||0:0};
+function stepStats(t){
+  const g=stepGoal(t),days=t.steps.filter(x=>+x.n>0),total=t.steps.reduce((a,x)=>a+(+x.n||0),0),max=Math.max(0,...t.steps.map(x=>+x.n||0));
+  const hit=new Set(t.steps.filter(x=>+x.n>=g).map(x=>x.d));let best=0,run=0,prev=null;[...hit].sort().forEach(d=>{run=(prev&&addDays(prev,1)===d)?run+1:1;best=Math.max(best,run);prev=d});
+  let cur=hit.has(today())?today():addDays(today(),-1),streak=0;while(hit.has(cur)){streak++;cur=addDays(cur,-1)}
+  return {g,total,max,best,streak,days:days.length};
+}
+function recMedals(t){
+  if(!t.rec.length)return [];const n=t.rec.length,B=(id,title,sub,goal)=>({id,title,sub,earned:n>=goal,val:Math.min(n,goal),goal});
+  return [B('rc1','התאוששות ראשונה','סשן ראשון של מתיחות או נשימות',1),B('rc10','10 סשני התאוששות','מקשיבים לגוף',10),B('rc30','30 סשני התאוששות','התאוששות היא חלק מהאימון',30)];
+}
+function stepMedals(t){
+  if(!t.features.steps&&!t.steps.length)return [];
+  const s=stepStats(t),B=(id,title,sub,val,goal)=>({id,title,sub,earned:val>=goal,val:Math.min(val,goal),goal});
+  return [B('st1','צעדים ראשונים','הזנת צעדים ליום ראשון',s.days,1),B('st10','10,000 ביום','יום אחד של 10 אלף צעדים',s.max,10000),B('st20','20,000 ביום','יום של הליכה רצינית',s.max,20000),
+    B('sg7','שבוע ביעד','7 ימים ברצף ביעד הצעדים',s.best,7),B('sg30','חודש ביעד','30 ימים ברצף ביעד הצעדים',s.best,30),
+    B('stt100','100 אלף צעדים','סך הכל',s.total,100000),B('stt500','חצי מיליון','500 אלף צעדים',s.total,500000),B('stt1m','מיליון צעדים','מועדון המיליון',s.total,1000000)];
+}
+function stepsCard(t){
+  const s=stepStats(t),n=stepsOn(t,today()),pct=Math.min(100,Math.round(n/s.g*100)),wk=[...Array(7)].map((_,i)=>addDays(today(),i-6)),mx=Math.max(s.g,...wk.map(d=>stepsOn(t,d)));
+  return `<div class="card" style="margin-top:12px"><div class="row"><span style="color:var(--accent)">${mini(I.flame,22)}</span><div class="grow"><b>צעדים היום</b><div class="small muted num">${n.toLocaleString('he-IL')} מתוך ${s.g.toLocaleString('he-IL')}${s.streak>1?' · '+s.streak+' ימים ברצף ביעד':''}</div></div><button class="btn btn-primary btn-sm" data-act="stepsEdit">עדכון</button></div>
+  <div class="bar" style="margin-top:10px"><i style="width:${pct}%"></i></div>
+  <div class="steps-wk" aria-hidden="true">${wk.map(d=>{const v=stepsOn(t,d);return `<span class="${v>=s.g?'hit':''}" title="${fmtShort(d)}: ${v}"><i style="height:${Math.max(4,Math.round(v/mx*100))}%"></i></span>`}).join('')}</div></div>`;
+}
+function stepsSheet(t){
+  const n=stepsOn(t,today());
+  sheet('צעדים',`<p class="small muted" style="margin-top:0">אפליקציית הבריאות באייפון (או Google Fit באנדרואיד) סופרת צעדים לבד. פותחים אותה, מעתיקים את המספר של היום וכותבים כאן. המספר מתעדכן, לא מצטבר.</p>
+    <div class="two">${fld('st-n','צעדים היום','type="number" min="0" max="100000" inputmode="numeric"',n||'')}${fld('st-g','יעד יומי','type="number" min="1000" max="50000" step="500" inputmode="numeric"',stepGoal(t))}</div>`,fd=>{
+    const me=T(t.id),v=Math.round(+fd['st-n']),g=Math.round(+fd['st-g']);if(!(v>=0)||!(g>=1000)){toast('כתבו מספר צעדים ויעד תקינים');return false}
+    const had=stepsOn(me,today())>=stepGoal(me),before=new Set(achievements(me).earned.map(b=>b.id));
+    me.stepGoal=g;me.steps=me.steps.filter(x=>x.d!==today()).concat(v?[{d:today(),n:v}]:[]).sort((a,b)=>a.d.localeCompare(b.d)).slice(-400);
+    save(me,'steps','stepGoal');
+    const nw=achievements(me).earned.find(b=>!before.has(b.id)&&/^s[tg]/.test(b.id));
+    if(nw){ls.set('yf-badges-'+me.id,achievements(me).earned.map(b=>b.id));prSound(false);confetti(80);toast(mini(I.medal,18)+' מדליה חדשה: '+esc(nw.title),'badge')}
+    else if(v>=g&&!had){prSound(false);confetti(70);toast(mini(I.medal,18)+' עמדת ביעד הצעדים! כל הכבוד','badge')}
+    else toast('נשמר');
+  },'שמירה');
 }
 function achievementsBlock(t){
   const a=achievements(t);
@@ -399,32 +498,38 @@ function workouts(t){
   });
 }
 function records(t){
-  const out=[],max={};let best=0;
+  const out=[],max={},br={};let best=0;
   workouts(t).forEach(w=>{
-    w.logs.forEach(l=>{const kg=+l.kg;if(max[l.ex]!=null&&kg>max[l.ex])out.push({d:w.d,type:'kg',ex:l.ex,val:kg,prev:max[l.ex]});max[l.ex]=Math.max(max[l.ex]??-1,kg)});
+    /* שיא משקל, ושיא חזרות במשקל המקסימלי של התרגיל (type 'reps') */
+    w.logs.forEach(l=>{const kg=+l.kg,rp=+l.reps||0,m=max[l.ex];
+      if(m!=null&&kg>m)out.push({d:w.d,type:'kg',ex:l.ex,val:kg,prev:m});
+      else if(m!=null&&kg===m&&rp>(br[l.ex]||0))out.push({d:w.d,type:'reps',ex:l.ex,val:rp,kg,prev:br[l.ex]||0});
+      if(m==null||kg>m){max[l.ex]=kg;br[l.ex]=rp}else if(kg===m)br[l.ex]=Math.max(br[l.ex]||0,rp)});
     if(best>0&&w.vol>best)out.push({d:w.d,type:'vol',val:w.vol,prev:best});best=Math.max(best,w.vol);
   });
   return out;
 }
-const HEAVY=[[5,'חתול','חתולים','🐈'],[30,'כלב גדול','כלבים גדולים','🐕'],[80,'אדם','אנשים','🧍'],[150,'מקרר','מקררים','🧊'],[300,'פסנתר','פסנתרים','🎹'],[500,'סוס','סוסים','🐎'],[1300,'רכב פרטי','רכבים פרטיים','🚗'],[2500,'טנדר','טנדרים','🛻'],[6000,'פיל','פילים','🐘'],[12000,'אוטובוס','אוטובוסים','🚌'],[40000,'מטוס נוסעים','מטוסי נוסעים','✈️']];
-function heavyLike(v){const h=HEAVY.slice().reverse().find(([w])=>v>=w);if(!h)return null;const n=Math.round(v/h[0]);return {emo:h[3],text:n<2?`כמו להרים ${h[1]}`:`כמו להרים ${n} ${h[2]}`}}
+/* [משקל בק״ג, יחיד, רבים, אימוג׳י]. לכל נפח נבחר אחד מהפריטים שנותנים מספר "נחמד" (עד 6), לפי הנפח עצמו כדי שהתוצאה תהיה קבועה לאותו אימון */
+const HEAVY=[[1.5,'בקבוק מים','בקבוקי מים','🧴'],[5,'חתול','חתולים','🐈'],[8,'אבטיח','אבטיחים','🍉'],[23,'מזוודה','מזוודות','🧳'],[30,'כלב גדול','כלבים גדולים','🐕'],[45,'שולחן','שולחנות','🪑'],[70,'מכונת כביסה','מכונות כביסה','🧺'],[80,'אדם','אנשים','🧍'],[150,'מקרר','מקררים','🧊'],[160,'גורילה','גורילות','🦍'],[190,'אריה','אריות','🦁'],[200,'אופנוע','אופנועים','🏍️'],[250,'דולפין','דולפינים','🐬'],[300,'פסנתר','פסנתרים','🎹'],[500,'סוס','סוסים','🐎'],[700,'פרה','פרות','🐄'],[900,'דוב גריזלי','דובי גריזלי','🐻'],[1200,'ג׳ירפה','ג׳ירפות','🦒'],[1300,'רכב פרטי','רכבים פרטיים','🚗'],[1500,'היפופוטם','היפופוטמים','🦛'],[2000,'קרנף','קרנפים','🦏'],[2500,'טנדר','טנדרים','🛻'],[3000,'כריש לבן','כרישים לבנים','🦈'],[4500,'מסוק','מסוקים','🚁'],[6000,'פיל','פילים','🐘'],[8000,'דינוזאור טי-רקס','דינוזאורים טי-רקס','🦖'],[12000,'אוטובוס','אוטובוסים','🚌'],[15000,'משאית 10 גלגלים','משאיות 10 גלגלים','🚛'],[30000,'לוויתן','לווייתנים','🐋'],[40000,'מטוס נוסעים','מטוסי נוסעים','✈️'],[80000,'בית','בתים','🏠'],[150000,'לוויתן כחול','לווייתנים כחולים','🐳']];
+function heavyLike(v){const ok=HEAVY.filter(([w])=>v>=w);if(!ok.length)return null;const n6=ok.filter(([w])=>v/w<=6),n12=ok.filter(([w])=>v/w<=12),pool=n6.length?n6:n12.length?n12:[ok[ok.length-1]],h=pool[Math.round(v)%pool.length],n=Math.round(v/h[0]);return {emo:h[3],text:n<2?`כמו להרים ${h[1]}`:`כמו להרים ${n} ${h[2]}`}}
 const kgf=n=>(+n||0).toLocaleString('he-IL',{maximumFractionDigits:1});
 /* מפת גוף: מלפנים ומאחור. כל שריר נצבע לפי חלקו בנפח */
 const SIL='<circle cx="50" cy="14" r="10"/><rect x="45" y="22" width="10" height="10" rx="3"/><path d="M29 33Q50 28 71 33Q78 36 77 46L70 108Q50 114 30 108L23 46Q22 36 29 33Z"/><rect x="15" y="37" width="12" height="88" rx="6"/><rect x="73" y="37" width="12" height="88" rx="6"/><circle cx="21" cy="130" r="5"/><circle cx="79" cy="130" r="5"/><rect x="33" y="102" width="16" height="112" rx="8"/><rect x="51" y="102" width="16" height="112" rx="8"/>';
 const SH={sh:'<ellipse cx="27" cy="43" rx="7" ry="8"/><ellipse cx="73" cy="43" rx="7" ry="8"/>',arm:'<ellipse cx="21" cy="63" rx="4.6" ry="11"/><ellipse cx="79" cy="63" rx="4.6" ry="11"/>',fa:'<ellipse cx="21" cy="94" rx="4.2" ry="13"/><ellipse cx="79" cy="94" rx="4.2" ry="13"/>'};
 const BODY_F=[['shoulders',SH.sh],['chest','<path d="M35 40Q42 37 49 40L49 58Q41 61 35 56Z"/><path d="M65 40Q58 37 51 40L51 58Q59 61 65 56Z"/>'],['biceps',SH.arm],['forearms',SH.fa],['abs','<rect x="42" y="62" width="16" height="42" rx="6"/>'],['quads','<path d="M35 116Q41 112 48 116L47 166Q41 170 36 165Z"/><path d="M65 116Q59 112 52 116L53 166Q59 170 64 165Z"/>'],['calves','<ellipse cx="41" cy="190" rx="4.5" ry="13"/><ellipse cx="59" cy="190" rx="4.5" ry="13"/>'],['adductors','<path d="M49 117Q44 124 45 140Q46 147 49 149Z"/><path d="M51 117Q56 124 55 140Q54 147 51 149Z"/>']];
 const BODY_B=[['traps','<path d="M50 26L37 38L50 62L63 38Z"/>'],['shoulders',SH.sh],['lats','<path d="M36 44L47 62L47 92Q40 90 37 80Q33 62 36 44Z"/><path d="M64 44L53 62L53 92Q60 90 63 80Q67 62 64 44Z"/>'],['triceps',SH.arm],['forearms',SH.fa],['lowback','<rect x="43" y="88" width="14" height="20" rx="5"/>'],['glutes','<ellipse cx="42" cy="121" rx="8.5" ry="10"/><ellipse cx="58" cy="121" rx="8.5" ry="10"/>'],['hams','<ellipse cx="41" cy="152" rx="6.5" ry="17"/><ellipse cx="59" cy="152" rx="6.5" ry="17"/>'],['calves','<ellipse cx="41" cy="188" rx="5.5" ry="14"/><ellipse cx="59" cy="188" rx="5.5" ry="14"/>'],['glutemed','<ellipse cx="36.5" cy="110" rx="4.5" ry="6"/><ellipse cx="63.5" cy="110" rx="4.5" ry="6"/>'],['adductors','<path d="M49 132Q46 140 47 150L49.5 151Z"/><path d="M51 132Q54 140 53 150L50.5 151Z"/>']];
-function bodyMap(pct,exp){
+function bodyMap(pct,exp,sm){
   const mx=Math.max(1,...Object.values(pct)),c=exp?{sil:'#2a2a2f',off:'#3d3d44'}:{sil:'var(--surface2)',off:'var(--line)'};
-  const fig=(parts,dx,cap)=>`<g transform="translate(${dx} 0)"><g style="fill:${c.sil}">${SIL}</g>${parts.map(([k,s])=>{const p=pct[k]||0;return `<g style="fill:${p?`rgba(255,106,43,${(.3+.7*p/mx).toFixed(2)})`:c.off}">${exp?'':`<title>${MUSN[k]}${p?' · '+p+'%':''}</title>`}${s}</g>`}).join('')}${exp?'':`<text x="50" y="230" text-anchor="middle" font-size="10" style="fill:var(--muted)">${cap}</text>`}</g>`;
+  const fig=(parts,dx,cap)=>`<g transform="translate(${dx} 0)"><g style="fill:${c.sil}">${SIL}</g>${parts.map(([k,s])=>{const p=pct[k]||0;return `<g style="fill:${p?`rgba(238,108,51,${(.3+.7*p/mx).toFixed(2)})`:c.off}${p&&!exp?';stroke:#ee6c33;stroke-width:.7':''}">${exp?'':`<title>${MUSN[k]}${p?' · '+p+'%':''}</title>`}${s}</g>`}).join('')}${exp||sm?'':`<text x="50" y="230" text-anchor="middle" font-size="10" style="fill:var(--muted)">${cap}</text>`}</g>`;
   return exp?`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 220" width="840" height="880">${fig(BODY_B,0)}${fig(BODY_F,110)}</svg>`
+    :sm?`<svg class="bodymap sm" viewBox="0 0 210 220" aria-hidden="true">${fig(BODY_B,0)}${fig(BODY_F,110)}</svg>`
     :`<svg class="bodymap" viewBox="0 0 210 236" role="img" aria-label="מפת השרירים שעבדו באימון">${fig(BODY_B,0,'מאחור')}${fig(BODY_F,110,'מלפנים')}</svg>`;
 }
 function workoutCard(t,w,opts={}){
   const recs=records(t).filter(r=>r.d===w.d), h=heavyLike(w.vol), sets=w.logs.reduce((a,l)=>a+logSets(t,l),0);
   return `<div class="card">
     <div class="row"><div class="grow"><div class="small muted">נפח כולל באימון</div><div class="wo-vol num">${kgf(w.vol)} <span>ק״ג</span></div></div>${h?`<div class="wo-like"><span class="wo-emo">${h.emo}</span><span class="small">${h.text}</span></div>`:''}</div>
-    <div class="row wrap-ok" style="gap:6px;margin-top:10px"><span class="chip num">${new Set(w.logs.map(l=>l.ex)).size} תרגילים</span><span class="chip num">${sets} סטים</span>${recs.map(r=>`<span class="chip warn">${mini(I.medal,12)} ${r.type==='vol'?'שיא נפח':'שיא · '+esc(r.ex)}</span>`).join('')}</div>
+    <div class="row wrap-ok" style="gap:6px;margin-top:10px"><span class="chip num">${new Set(w.logs.map(l=>l.ex)).size} תרגילים</span><span class="chip num">${sets} סטים</span>${recs.map(r=>`<span class="chip warn">${mini(I.medal,12)} ${r.type==='vol'?'שיא נפח':r.type==='reps'?'שיא חזרות · '+esc(r.ex):'שיא · '+esc(r.ex)}</span>`).join('')}</div>
     ${w.mus.length?`<div class="small muted" style="margin-top:16px">השרירים שעבדו · אחוז מהנפח</div>${bodyMap(Object.fromEntries(w.mus))}<div class="wo-mus">${w.mus.map(([k,p])=>`<div class="mrow"><span>${MUSN[k]}</span><span class="bar"><i style="width:${p/w.mus[0][1]*100}%"></i></span><b class="num">${p}%</b></div>`).join('')}</div>`:''}
     ${opts.logs?woDetail(t,w,opts):''}
   </div>`;
@@ -460,14 +565,27 @@ function weekStripBlock(t,coach){
       :`<div class="small muted" style="text-align:center;padding:22px 0 8px">${ui.wmDay>td?'היום הזה עוד לא הגיע.':'לא נרשם אימון ב'+fmt(ui.wmDay)+'.'}</div>`}
   </div>`;
 }
+/* סינון לפי תקופה (ui.per): '' = הכל (האחרונים), 'YYYY' = שנה, 'YYYY-MM' = חודש, 'WYYYY-MM-DD' = שבוע (מיום ראשון). ברירת המחדל = החודש הנוכחי, אז כל חודש העמוד מתחיל נקי. משפיע על האימונים, השיאים, הגרפים, המדידות והתמונות */
+const perMode=()=>!ui.per?'all':ui.per[0]==='W'?'w':ui.per.length===4?'y':'m';
+const inPer=d=>{const p=ui.per;if(!p)return true;d=String(d||'');if(p[0]==='W'){const a=p.slice(1);return d>=a&&d<=addDays(a,6)}return d.startsWith(p)};
+const perName=()=>{const p=ui.per,m=perMode();return m==='all'?'':m==='y'?'שנת '+p:m==='w'?'שבוע '+fmtShort(p.slice(1))+'–'+fmtShort(addDays(p.slice(1),6)):ymName(p)};
+const perNow=m=>m==='all'?'':m==='y'?today().slice(0,4):m==='w'?'W'+weekStart(today()):today().slice(0,7);
+function perShift(n){const m=perMode(),p=ui.per;if(m==='y')return String(+p+n);if(m==='m')return ymAdd(p,n);if(m==='w')return 'W'+addDays(p.slice(1),7*n);return p}
+function perBar(){
+  const m=perMode(),cur=ui.per===perNow(m),first=perShift(-1).slice(-10)<'2026-01-01'&&m==='w'||m==='m'&&perShift(-1)<'2026-01'||m==='y'&&+perShift(-1)<2026;
+  return `<div class="h-sec"><span>תקופה</span></div>
+  <div class="seg per-seg">${[['w','שבוע'],['m','חודש'],['y','שנה'],['all','הכל']].map(([k,n])=>`<button data-act="perMode" data-v="${k}" class="${m===k?'on':''}">${n}</button>`).join('')}</div>
+  ${m==='all'?'':`<div class="row per-nav"><button class="icon-btn" data-act="perNav" data-v="-1" ${first?'disabled':''} aria-label="התקופה הקודמת">${I.next}</button><div class="grow" style="text-align:center"><b>${perName()}</b>${cur?'':'<div><button class="linkish" data-act="perNow">חזרה להיום</button></div>'}</div><button class="icon-btn" data-act="perNav" data-v="1" ${cur?'disabled':''} aria-label="התקופה הבאה">${I.prev}</button></div>`}`;
+}
 function workoutsBlock(t,coach){
-  const ws=workouts(t);
+  const all=workouts(t),ws=all.filter(w=>inPer(w.d));
+  if(ui.per&&all.length&&!ws.length)return `<div class="h-sec"><span>${coach?'אימונים, נפח ושרירים':'האימונים שלי · נפח'} · ${perName()}</span></div><div class="empty">אין אימונים ב${perName()}.</div>`;
   if(!ws.length)return `<div class="h-sec"><span>${coach?'אימונים, נפח ושרירים':'האימונים שלי · נפח'}</span></div><div class="empty"><b>עוד אין רישומי משקלים</b>${coach?'לחצו על + הכתום ליד תרגיל בתוכנית למעלה כדי לרשום משקל, חזרות וסטים. אחרי הרישום יופיעו כאן הנפח, מפת השרירים והמדליות. גם המתאמן יכול לרשום בעצמו.':'בזמן האימון לחצו על + ליד תרגיל ורשמו כמה הרמתם. כאן יופיעו הנפח של כל אימון, מפת השרירים והמדליות.'}</div>`;
-  const recs=records(t);
-  return `<div class="h-sec"><span>${coach?'אימונים, נפח ושרירים':'האימונים שלי · נפח'}</span></div>
-  ${ws.length>1?`<div class="card">${chart(ws.slice(-12).map(w=>({d:w.d,kg:w.vol})))}</div>`:''}
-  <div class="stack" style="margin-top:8px">${ws.slice(-6).reverse().map(w=>{const h=heavyLike(w.vol);return `<button class="item tap" data-act="woOpen" data-v="${w.d}"><span class="grow" style="min-width:0"><b style="display:block">${fmt(w.d)}</b><span class="small muted">${h?h.emo+' '+h.text:''}</span></span>${recs.some(r=>r.d===w.d)?`<span class="chip warn">${mini(I.medal,12)} שיא</span>`:''}<b class="num" style="white-space:nowrap">${kgf(w.vol)} ק״ג</b></button>`}).join('')}</div>
-  ${recs.length?`<div class="h-sec"><span>המדליות שלי · ${recs.length} שיאים</span></div><div class="stack">${recs.slice(-8).reverse().map(r=>`<div class="item"><span class="medal-ic">${mini(I.medal,22)}</span><div class="grow" style="min-width:0"><b>${r.type==='vol'?'שיא נפח באימון':esc(r.ex)}</b><div class="small muted">${fmt(r.d)}</div></div><div class="num" style="text-align:end;white-space:nowrap"><b>${kgf(r.val)} ק״ג</b><div class="small" style="color:var(--good)">+${kgf(r.val-r.prev)}</div></div></div>`).join('')}</div>`:''}`;
+  const recs=records(t).filter(r=>inPer(r.d)),P=ui.per?' · '+perName():'';
+  return `<div class="h-sec"><span>${coach?'אימונים, נפח ושרירים':'האימונים שלי · נפח'}${P}${ui.per?' · '+ws.length+' אימונים':''}</span></div>
+  ${ws.length>1?`<div class="card">${chart((ui.per?ws:ws.slice(-12)).map(w=>({d:w.d,kg:w.vol})))}</div>`:''}
+  <div class="stack" style="margin-top:8px">${(ui.per?ws:ws.slice(-6)).slice().reverse().map(w=>{const h=heavyLike(w.vol);return `<button class="item tap" data-act="woOpen" data-v="${w.d}"><span class="grow" style="min-width:0"><b style="display:block">${fmt(w.d)}</b><span class="small muted">${h?h.emo+' '+h.text:''}</span></span>${recs.some(r=>r.d===w.d)?`<span class="chip warn">${mini(I.medal,12)} שיא</span>`:''}<b class="num" style="white-space:nowrap">${kgf(w.vol)} ק״ג</b></button>`}).join('')}</div>
+  ${recs.length?`<div class="h-sec"><span>${ui.per?'שיאים'+P:'המדליות שלי'} · ${recs.length} שיאים</span></div><div class="stack">${(ui.per?recs:recs.slice(-8)).slice().reverse().map(r=>`<div class="item"><span class="medal-ic">${mini(I.medal,22)}</span><div class="grow" style="min-width:0"><b>${r.type==='vol'?'שיא נפח באימון':esc(r.ex)}</b><div class="small muted">${fmt(r.d)}</div></div><div class="num" style="text-align:end;white-space:nowrap"><b>${kgf(r.val)} ק״ג</b><div class="small" style="color:var(--good)">+${kgf(r.val-r.prev)}</div></div></div>`).join('')}</div>`:''}`;
 }
 /* סרטון הדגמה בתוך האפליקציה (יוטיוב, טיקטוק, אינסטגרם). [כתובת, אנכי?] */
 function embedUrl(u){
@@ -493,7 +611,7 @@ function loadPdfLib(){return pdfLib||(pdfLib=new Promise((res,rej)=>{const s=doc
 const loadImg=src=>new Promise(r=>{const im=new Image();im.onload=()=>r(im);im.onerror=()=>r(null);im.src=src});
 async function renderPlanPages(t,useLogos){
   const PW=600,PH=960,M=34,S=2,FOOT=46;
-  const C={ink:'#15181d',sub:'#5b6370',faint:'#9aa1ac',line:'#e6e8ec',card:'#ffffff',bg:'#f4f5f7',acc:'#ff6a2b',acc2:'#ffb03a',tint:'#fff3ec',blue:'#1d5fa0',dark:'#0c0f13'};
+  const C={ink:'#15181d',sub:'#5b6370',faint:'#9aa1ac',line:'#e6e8ec',card:'#ffffff',bg:'#f4f5f7',acc:'#ee6c33',acc2:'#ffb03a',tint:'#fff3ec',blue:'#1d5fa0',dark:'#0c0f13'};
   const F=(w,px,fam)=>`${w} ${px}px ${fam||'Heebo'},Arial,sans-serif`;
   try{await Promise.all(['400 16px Heebo','500 16px Heebo','700 16px Heebo','800 16px Heebo','700 40px Karantina'].map(f=>document.fonts.load(f)))}catch(e){}
   const [lgDark,lgPrint]=useLogos?await Promise.all([loadImg('logo-dark.png'),loadImg('logo-print.png')]):[null,null];
@@ -514,7 +632,7 @@ async function renderPlanPages(t,useLogos){
   /* ---- עמוד ראשון: פס כהה עם הלוגו ---- */
   startPage();
   const BAND=230;g.fillStyle=C.dark;g.fillRect(0,0,PW,BAND);
-  const glow=g.createRadialGradient(PW/2,BAND*.55,0,PW/2,BAND*.55,PW*.55);glow.addColorStop(0,'rgba(255,106,43,.30)');glow.addColorStop(1,'rgba(255,106,43,0)');g.fillStyle=glow;g.fillRect(0,0,PW,BAND);
+  const glow=g.createRadialGradient(PW/2,BAND*.55,0,PW/2,BAND*.55,PW*.55);glow.addColorStop(0,'rgba(238,108,51,.30)');glow.addColorStop(1,'rgba(238,108,51,0)');g.fillStyle=glow;g.fillRect(0,0,PW,BAND);
   if(lgDark){const w=360,h=w*lgDark.height/lgDark.width;g.drawImage(lgDark,(PW-w)/2,(BAND-h)/2,w,h)}else txt('YAKIR LEVI',PW/2,BAND/2+14,F(800,44),'#fff','center');
   const ac=g.createLinearGradient(0,0,PW,0);ac.addColorStop(0,C.acc2);ac.addColorStop(1,C.acc);g.fillStyle=ac;g.fillRect(0,BAND,PW,5);
   y=BAND+44;
@@ -608,6 +726,7 @@ function checkTraineeNews(t){
   else if(s)notify(s.by==='trainee'?`יקיר אישר את האימון שלך ב${fmt(s.date)} בשעה ${s.time} ✅`:`יקיר קבע לך אימון ב${fmt(s.date)} בשעה ${s.time} 💪`);
   const ff=freshSince('yf-fbseen-'+t.id,Object.keys(t.fb)),fv=ff.length&&t.vids.find(v=>v.id===ff[0]);
   if(fv){const f=t.fb[fv.id];notify(`יקיר צפה בסרטון של ${fv.ex}${f.score?': ציון '+f.score+'/10':''}`)}
+  const fa=freshSince('yf-ideafb-'+t.id,t.ideas.filter(i=>i.st!=='new').map(i=>i.id+i.st));if(fa.length){const a=t.ideas.find(i=>fa[0].startsWith(i.id));notify(a&&a.st==='added'?'יקיר הוסיף לתוכנית את התרגיל שהצעת 💪':'יקיר הגיב על הקישור ששלחת')}
   const fk=freshSince('yf-ckfb-'+t.id,Object.keys(t.ckfb));if(fk.length)notify('יקיר הגיב לצ׳ק-אין השבועי שלך');
   const mg=MSG();if(mg&&freshSince('yf-msgseen',[mg.id]).length)notify('הודעה מיקיר: '+mg.text);
   const k='yf-plan-'+t.id;if(needsPlan(t)&&ls.get(k,'')!==nextWeek()[0]){ls.set(k,nextWeek()[0]);sysNotify('עוד לא קבעת אימונים לשבוע הבא. כדאי לשריין שעה 💪')}
@@ -618,12 +737,16 @@ function checkCoachNews(){
   const fr=reqs.filter(r=>fresh.includes('r'+r.id)),fj=joins.filter(t=>fresh.includes('j'+t.id));
   if(fr.length===1)notify(`בקשה חדשה לאימון: ${cleanName(T(fr[0].tid).name)}, ${fmt(fr[0].date)} ב-${fr[0].time}`);
   else if(fr.length)notify(`${fr.length} בקשות חדשות לאימון`);
-  const vids=tList().filter(t=>billOf(t)==='online').flatMap(t=>t.vids.filter(v=>!t.fb[v.id]).map(v=>({t,v})));
+  const vids=tList().flatMap(t=>t.vids.filter(v=>!t.fb[v.id]).map(v=>({t,v})));
   const fv=freshSince('yf-vidseen',vids.map(x=>x.v.id));
   if(fv.length===1){const x=vids.find(y=>y.v.id===fv[0]);notify(`סרטון חדש מ${cleanName(x.t.name)}: ${x.v.ex}`)}else if(fv.length)notify(`${fv.length} סרטונים חדשים מחכים לציון`);
+  const pd=planDueList(),fpd=freshSince('yf-planseen',pd.map(t=>t.id+(t.planReq?'r':'')));if(fpd.length)notify(fpd.length===1?`${cleanName(T(fpd[0].replace(/r$/,'')).name)}: ${T(fpd[0].replace(/r$/,'')).planReq?'ביקש/ה':'הגיע הזמן'} לרענן את התוכנית`:`${fpd.length} תוכניות מחכות לרענון`);
+  const dd=dlDueList(),fdd=freshSince('yf-dlseen',dd.map(t=>t.id+(t.dlReq?'r':'')));if(fdd.length)notify(fdd.length===1?`מומלץ שבוע דילואוד ל${cleanName(T(fdd[0].replace(/r$/,'')).name)}`:`מומלץ דילואוד ל-${fdd.length} מתאמנים`);
+  const pi=pendingIdeas(),fi=freshSince('yf-ideaseen',pi.map(x=>x.i.id));if(fi.length)notify(fi.length===1?`${cleanName(pi.find(x=>x.i.id===fi[0]).t.name)} שלח/ה רעיון לתרגיל`:`${fi.length} רעיונות חדשים לתרגילים`);
   const cks=tList().flatMap(t=>t.checkins.map(c=>({t,c}))),fc=freshSince('yf-ckseen',cks.map(x=>x.t.id+x.c.wk+x.c.d));
   if(fc.length===1){const x=cks.find(y=>y.t.id+y.c.wk+y.c.d===fc[0]);notify(`צ׳ק-אין חדש מ${cleanName(x.t.name)}`)}else if(fc.length)notify(`${fc.length} צ׳ק-אינים חדשים`);
   const hs=[...tList(),...joinReqs()].filter(t=>t.health),fh=freshSince('yf-hseen',hs.map(t=>t.id+t.health.d));if(fh.length){const x=hs.find(t=>t.id+t.health.d===fh[0]);notify(fh.length===1?`${cleanName(x.name)} מילא/ה הצהרת בריאות${healthFlag(x)?' · ⚠ יש הערות רפואיות':''}`:`${fh.length} הצהרות בריאות חדשות`)}
+  const sv=tList().flatMap(t=>(t.sat||[]).map(x=>({t,x}))),fsv=freshSince('yf-satseen',sv.map(y=>y.t.id+y.x.d));if(fsv.length){const y=sv.find(z=>z.t.id+z.x.d===fsv[0]);notify(fsv.length===1?`${cleanName(y.t.name)} ענה/תה על סקר שביעות רצון: ${y.x.score}/5`:`${fsv.length} תשובות חדשות לסקר שביעות רצון`)}
   const rv=tList().filter(t=>t.review),frv=freshSince('yf-revseen',rv.map(t=>t.id+t.review.d));if(frv.length){const x=rv.find(t=>t.id+t.review.d===frv[0]);notify(`${cleanName(x.name)} כתב/ה עליך המלצה ⭐`)}
   const fpr=freshSince('yf-payseen',tList().filter(t=>t.payRep).map(t=>t.id+t.payRep.at));if(fpr.length){const x=tList().find(t=>t.payRep&&t.id+t.payRep.at===fpr[0]);notify(fpr.length===1?`${cleanName(x.name)} דיווח/ה על תשלום של ${ils(x.payRep.amount)}`:`${fpr.length} דיווחי תשלום חדשים`)}
   const ca=cxAsks(),fca=freshSince('yf-cxseen',ca.map(x=>x.c.sid));if(fca.length){const x=ca.find(y=>y.c.sid===fca[0]);notify(fca.length===1?`${cleanName(x.t.name)} מבקש/ת לבטל את האימון ב${fmt(x.s.date)} ${x.s.time}`:`${fca.length} בקשות ביטול חדשות`)}
@@ -754,7 +877,7 @@ function renderPending(){
     <div class="logo-mark big" style="margin:0 auto 14px">${I.check}</div>
     <h1 class="h-display">הבקשה נשלחה</h1>
     <p class="muted">ברגע שיקיר יאשר, התוכנית והלו״ז שלך יופיעו כאן.</p>
-    ${DB.myM.health?'<p class="small" style="margin:10px 0 14px">✓ הצהרת הבריאות נשלחה</p>':`<button class="btn btn-primary btn-block" style="margin:6px 0 12px" data-act="hFill">שלב אחרון: הצהרת בריאות</button>`}
+    ${DB.myM.health?`<p class="small" style="margin:10px 0 8px">✓ הצהרת הבריאות נשלחה</p><button class="btn btn-ghost btn-sm" style="margin-bottom:14px" data-act="hPdf" data-id="${user.uid}">${mini(I.download,14)} שמירת עותק אצלי</button>`:`<button class="btn btn-primary btn-block" style="margin:6px 0 12px" data-act="hFill">שלב אחרון: הצהרת בריאות</button>`}
     ${p.phone?`<a class="btn btn-wa" target="_blank" rel="noopener" href="${waLink(p.phone,'היי יקיר, נרשמתי לאפליקציית Yakir fit'+(DB.myM.wants==='online'?' לליווי אונליין':'')+'. אשמח שתאשר אותי 🙏 '+cleanName(DB.myM.name))}">${mini(I.wa)} עדכון ליקיר בוואטסאפ</a>`:''}
   </div>`;
 }
@@ -766,13 +889,16 @@ function tabsHTML(tabs){return '<div class="in">'+tabs.map(([k,l,ic])=>`<button 
    TRAINER
    ========================================================= */
 function renderTrainer(){
+  if(ui.walk){ensureSelf();renderWalk(T(user.uid));return}
+  if(ui.rec){ensureSelf();renderRec(T(user.uid));return}
+  if(ui.meals){ensureSelf();renderMeals(T(user.uid));return}
   if(ui.sum&&T(ui.sum.tid)){renderSummary(T(ui.sum.tid));return}
   if(ui.aw){const at=T(ui.awFor);if(at&&at.live){renderLive(at);return}ui.aw=false}
   if(!['sched','my','people','online','plans','biz'].includes(ui.tab))ui.tab='sched';
   header(`${logoHTML()}<button class="icon-btn" data-act="logout" aria-label="יציאה">${I.out}</button>`);
   $('#tabs').innerHTML=tabsHTML([['sched','לו״ז',I.cal],['my','שלי',I.flame],['people','מתאמנים',I.users],['online','אונליין',I.vid],['plans','תוכניות',I.dumb],['biz','עסק',I.biz]]);
-  ensureGs();checkCoachNews();setTimeout(()=>{syncChallenge();processCancels();syncFixed();syncBusy()},0);
-  if(ui.tab==='my'){ensureSelf();ui.sel=user.uid;watchPhotos(user.uid);$('#app').innerHTML=trainerSelf(T(user.uid));return}
+  ensureGs();checkCoachNews();setTimeout(()=>{syncChallenge();processCancels();syncFixed();syncBusy();syncPrices();syncMeals()},0);
+  if(ui.tab==='my'){ensureSelf();ui.sel=user.uid;watchPhotos(user.uid);$('#app').innerHTML=trainerSelf(T(user.uid));checkGoals(T(user.uid));return}
   if(ui.tab==='people'&&ui.sel&&T(ui.sel)){watchPhotos(ui.sel);$('#app').innerHTML=traineeEditor(T(ui.sel));return}
   if(ui.tab==='plans'&&ui.sel&&T(ui.sel)){$('#app').innerHTML=planClientView(T(ui.sel));return}
   $('#app').innerHTML=ui.tab==='sched'?trainerSched():ui.tab==='biz'?trainerBiz():ui.tab==='plans'?trainerPlans():ui.tab==='online'?trainerOnline():trainerPeople();
@@ -805,7 +931,10 @@ function trainerSched(){
   ${joins.length?`<button class="banner" style="width:100%;text-align:start;cursor:pointer" data-act="tab" data-v="people">${I.users}<div class="grow small"><b>${joins.length} ${joins.length===1?'מתאמן חדש מחכה':'מתאמנים חדשים מחכים'} לאישור</b> · ${joins.map(t=>esc(t.name)).join(', ')}</div></button>`:''}
   ${bcastBlock()}
   ${cxAskBlock()}
+  ${leadsDueBlock()}
   ${dashBlock()}
+  ${planAdviceBlock()}
+  ${prCongratsBlock()}
   ${attnBlock()}
   ${lowBlock(low)}
   ${bdayCoachBlock()}
@@ -824,9 +953,9 @@ function trainerSched(){
 }
 function trainerPeople(){
   const ts=tList(), joins=joinReqs();
-  return `<div class="row" style="justify-content:space-between;margin-top:6px;flex-wrap:wrap"><h1 class="h-display">המתאמנים</h1><span class="row" style="gap:8px;flex-wrap:wrap"><button class="btn btn-wa" data-act="invite">${mini(I.wa,18)} הזמנת מתאמן</button><button class="btn btn-primary" data-act="addTrainee">${mini(I.plus,18)} מתאמן בלי אפליקציה</button></span></div>
+  return `<div class="row" style="justify-content:space-between;margin-top:6px;flex-wrap:wrap"><h1 class="h-display">המתאמנים</h1><span class="row" style="gap:8px;flex-wrap:wrap"><button class="btn btn-wa" data-act="invite">${mini(I.wa,18)} הזמנת מתאמן</button><button class="btn btn-ghost" data-act="weekly">${mini(I.wa,18)} סיכום שבועי</button><button class="btn btn-ghost" data-act="waAll">${mini(I.wa,18)} וואטסאפ לכולם</button><button class="btn btn-primary" data-act="addTrainee">${mini(I.plus,18)} מתאמן בלי אפליקציה</button></span></div>
   ${chCoachBlock()}
-  ${joins.length?`<div class="h-sec"><span>מחכים לאישור</span></div><div class="stack">${joins.map(t=>`<div class="sess"><div class="row">${avatar(t)}<div class="grow"><b>${esc(t.name)}</b>${t.wants==='online'?` <span class="chip cool">${mini(I.vid,12)} ליווי אונליין</span>`:''} ${t.ref&&T(t.ref)?`<span class="chip cool">הגיע/ה דרך ${esc(firstName(T(t.ref)))}</span>`:''} ${t.health?(healthFlag(t)?'<span class="chip bad">⚠ הערות רפואיות</span>':'<span class="chip good">הצהרת בריאות ✓</span>'):'<span class="chip warn">אין הצהרת בריאות</span>'}<div class="small muted"><span class="num" dir="ltr">${esc(t.phone)}</span>${t.goal?' · '+esc(t.goal):''}</div>${t.email?`<div class="small muted" dir="ltr" style="text-align:end">${esc(t.email)}</div>`:''}</div></div><div class="row sess-actions"><button class="btn btn-primary btn-sm" data-act="joinOk" data-id="${t.id}">${mini(I.check,14)} אישור והגדרת תשלום</button><button class="btn btn-ghost btn-sm" data-act="joinNo" data-id="${t.id}">דחייה</button></div></div>`).join('')}</div>`:''}
+  <div class="h-sec"><span>ממתינים לאישור · ${joins.length}</span></div>${joins.length?`<div class="stack">${joins.map(t=>`<div class="sess"><div class="row">${avatar(t)}<div class="grow"><b>${esc(t.name)}</b>${t.wants==='online'?` <span class="chip cool">${mini(I.vid,12)} ליווי אונליין</span>`:''} ${t.ref&&T(t.ref)?`<span class="chip cool">הגיע/ה דרך ${esc(firstName(T(t.ref)))}</span>`:''} ${t.health?(healthFlag(t)?'<span class="chip bad">⚠ הערות רפואיות</span>':'<span class="chip good">הצהרת בריאות ✓</span>'):'<span class="chip warn">אין הצהרת בריאות</span>'}<div class="small muted"><span class="num" dir="ltr">${esc(t.phone)}</span>${t.goal?' · '+esc(t.goal):''}</div>${t.email?`<div class="small muted" dir="ltr" style="text-align:end">${esc(t.email)}</div>`:''}</div></div><div class="row sess-actions"><button class="btn btn-primary btn-sm" data-act="joinOk" data-id="${t.id}">${mini(I.check,14)} אישור והגדרת תשלום</button><button class="btn btn-ghost btn-sm" data-act="joinNo" data-id="${t.id}">דחייה</button></div></div>`).join('')}</div>`:'<div class="empty small">אין כרגע מתאמנים שמחכים לאישור. מי שנרשם לאפליקציה וממלא את טופס ההצטרפות יופיע כאן.</div>'}
   <div class="h-sec"><span>כל המתאמנים · ${ts.length}</span></div>
   <div class="stack">${ts.length?ts.map(t=>{const ci=cardInfo(t);const nx=sessOf(t).find(s=>s.date+s.time>=today()+nowHM());return `
     <button class="item tap" data-act="openT" data-id="${t.id}">${avatar(t)}
@@ -874,10 +1003,10 @@ function incomeBlock(){
   <div class="stack">${mine.length?mine.map(x=>`<button class="item tap" data-act="${x.kind==='plan'?'openP':'openT'}" data-id="${x.t.id}">${avatar(x.t,36)}<span class="grow" style="min-width:0"><b style="display:block">${esc(x.t.name)}</b><span class="small muted">${esc(x.what)} · שולם ${fmtShort(x.d)}</span></span><b class="num">${ils(x.amount)}</b></button>`).join(''):'<div class="empty">אין תשלומים שסומנו כשולמו בחודש הזה. סימון ״שולם״ בכרטיסייה או בתוכנית מכניס את הסכום לכאן.</div>'}</div>`;
 }
 function trainerBiz(){
-  if(!['sum','price','set'].includes(ui.bizTab))ui.bizTab='sum';
+  if(!['sum','lead','price','set'].includes(ui.bizTab))ui.bizTab='sum';const ld=leadsDue().length;
   return `<h1 class="h-display" style="margin-top:6px">העסק</h1>
-  <div class="seg biz-seg" style="margin-top:12px">${[['sum','סיכום כספי'],['price','מחירון'],['set','הגדרות']].map(([k,n])=>`<button data-act="bizTab" data-v="${k}" class="${ui.bizTab===k?'on':''}">${n}</button>`).join('')}</div>
-  ${ui.bizTab==='price'?bizPrices():ui.bizTab==='set'?bizSettings():bizSummary()}`;
+  <div class="seg biz-seg" style="margin-top:12px">${[['sum','סיכום'],['lead','מתעניינים'+(ld?' · '+ld:'')],['price','מחירון'],['set','הגדרות']].map(([k,n])=>`<button data-act="bizTab" data-v="${k}" class="${ui.bizTab===k?'on':''}">${n}</button>`).join('')}</div>
+  ${ui.bizTab==='price'?bizPrices():ui.bizTab==='set'?bizSettings():ui.bizTab==='lead'?bizLeads():bizSummary()}`;
 }
 const payMsg=(t,a)=>{const P=PAY();return `היי ${firstName(t)}, תזכורת קטנה לגבי התשלום (${ils(a)}).${/^https?:/i.test(P.paybox)?' אפשר לשלם כאן: '+P.paybox:''}${P.bit?' · בביט: '+P.bit:''} תודה! יקיר`};
 /* שורה לכל מתאמן: כמה צריך לשלם על החודש ומה שולם */
@@ -907,7 +1036,9 @@ function payRepBlock(){
 function bizSummary(){
   const ts=tList(),unpaid=ts.filter(t=>billOf(t)==='card'&&!t.card.paid&&+t.card.price),owers=ts.filter(t=>billOf(t)!=='card'&&owed(t).amount);
   return `${payRepBlock()}
+  <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn btn-ghost btn-sm" data-act="monthReport" data-v="${ui.incM||today().slice(0,7)}">${mini(I.download,14)} דוח חודשי · PDF</button></div>
   ${incomeBlock()}
+  ${satBlock()}
   ${financeBlock()}
   <div class="h-sec"><span>כל החובות הפתוחים · ${unpaid.length+owers.length}</span></div>
   <div class="stack">${unpaid.length+owers.length?owers.map(t=>{const o=owed(t),b=billOf(t);return `<div class="item">${avatar(t)}<div class="grow" style="min-width:0"><b>${esc(t.name)}</b><div class="small muted num">${isSub(t)?`מנוי: ${o.items.map(m=>ymName(m,{month:'long'})).join(', ')}`:`${o.n} אימונים`} · ${ils(o.amount)}</div></div>${t.phone?`<a class="icon-btn sm wa" href="${waLink(t.phone,payMsg(t,o.amount))}" target="_blank" rel="noopener" aria-label="תזכורת תשלום בוואטסאפ">${I.wa}</a>`:''}<button class="btn btn-ghost btn-sm" data-act="${isSub(t)?'subPayAll':'sesPayAll'}" data-id="${t.id}">שולם</button></div>`}).join('')+unpaid.map(t=>`<div class="item">${avatar(t)}<div class="grow" style="min-width:0"><b>${esc(t.name)}</b><div class="small muted num">כרטיסייה של ${t.card.size} · ${ils(t.card.price)} · מ-${fmtShort(t.card.start)}</div></div>${t.phone?`<a class="icon-btn sm wa" href="${waLink(t.phone,payMsg(t,t.card.price))}" target="_blank" rel="noopener" aria-label="תזכורת תשלום בוואטסאפ">${I.wa}</a>`:''}<button class="btn btn-ghost btn-sm" data-act="markPaid" data-id="${t.id}">שולם</button></div>`).join(''):'<div class="empty">אין תשלומים פתוחים.</div>'}</div>
@@ -927,7 +1058,8 @@ function bizPrices(){
     <div class="small muted" style="margin:16px 0 8px">מנוי חודשי לפי מספר אימונים בשבוע</div>
     <div class="mon-grid">${[1,2,3,4,5].map(n=>inp(`fmt.${fk}.monthly.${n}`,`${n} בשבוע`,F.monthly[n])).join('')}</div>
   </div>
-  <div class="card" style="margin-top:12px"><b>מחירים כלליים</b><div class="two" style="margin-top:10px">${inp('online','אונליין לחודש (₪)',P.online)}${inp('plan','תוכנית בלבד (₪)',P.plan)}</div></div>`;
+  <div class="card" style="margin-top:12px"><b>מחירים כלליים</b><div class="two" style="margin-top:10px">${inp('online','אונליין לחודש (₪)',P.online)}${inp('plan','תוכנית בלבד (₪)',P.plan)}</div></div>
+  <div class="item" style="margin-top:12px"><label for="pl-show" class="grow"><b>המתאמנים רואים את המחירון</b><div class="small muted">רק המחירים הכלליים. מחירים מיוחדים, הנחות וכמה כל אחד משלם לא מוצגים.</div></label><label class="switch"><input type="checkbox" id="pl-show" data-act="plShow" ${(PUB().prices||{}).show!==false?'checked':''}><span></span></label></div>`;
 }
 const swPub=(path,title,sub,on)=>`<div class="item"><label class="grow" for="sw-${path.replace('.','-')}"><b>${title}</b><div class="small muted">${sub}</div></label><label class="switch"><input type="checkbox" id="sw-${path.replace('.','-')}" data-act="pubSet" data-v="${path}" ${on?'checked':''}><span></span></label></div>`;
 function bizSettings(){
@@ -943,7 +1075,7 @@ function bizSettings(){
     ${pol.cancel?`<div class="card"><div class="two">${pf('policy.hours','כמה שעות לפני מותר לבטל','type="number" min="1" max="72" inputmode="numeric"',pol.hours)}<div></div></div>${swPub('policy.charge','ביטול מאוחר נספר','כרטיסייה: יורד אימון. לפי אימון: מחויב',pol.charge)}</div>`:''}
     ${swPub('policy.fixed','אימונים קבועים','לכל מתאמן קובעים יום ושעה קבועים, והאימונים נקבעים לבד מראש',pol.fixed)}
     ${pol.fixed?`<div class="card">${pf('policy.weeks','כמה שבועות קדימה לקבוע','type="number" min="1" max="12" inputmode="numeric"',pol.weeks)}<div class="small muted">את הזמנים הקבועים מגדירים בכרטיס של כל מתאמן.</div></div>`:''}
-    ${swPub('policy.wait','רשימת המתנה','שעות תפוסות מסומנות אצל המתאמנים (בלי שמות), ואפשר להירשם להמתנה',pol.wait)}
+    ${swPub('policy.wait','רשימת המתנה','שעה תפוסה תמיד חסומה לשאר המתאמנים. כשזה פועל, אפשר להירשם להמתנה אם תתפנה',pol.wait)}
   </div>
   ${grpSettings()}
   ${hqBlock()}
@@ -970,7 +1102,7 @@ function bizSettings(){
   <div class="card">
     <div class="small muted" style="margin-bottom:10px">${cldOn()?'✅ מחובר: מתאמני אונליין יכולים להעלות סרטון ישר מהטלפון.':'כרגע מתאמנים שולחים קישור ליוטיוב או לדרייב. כדי לאפשר העלאה ישירה מהטלפון (בחינם), פותחים חשבון ב-Cloudinary וממלאים כאן שני פרטים.'}</div>
     ${cldOn()?`<div class="small muted" style="margin:-4px 0 10px">סרטונים שקיבלו ציון לפני יותר מחודשיים יורדים מהרשימות באפליקציה. הקבצים נשארים ב-Cloudinary עד שמוחקים אותם שם.</div>${cleanupBanner()}`:''}
-    <div class="two">${fld('cld-cloud','Cloud name','dir="ltr" autocomplete="off" data-act="cldField" data-v="cloud"',cld.cloud||'')}${fld('cld-preset','Upload preset','dir="ltr" autocomplete="off" data-act="cldField" data-v="preset"',cld.preset||'')}</div>
+    <div class="two">${fld('cld-cloud','Cloud name','dir="ltr" autocomplete="off" data-act="cldField" data-v="cloud"',cld.cloud||'')}${fld('cld-preset','Upload preset','dir="ltr" autocomplete="off" data-act="cldField" data-v="preset"',cld.preset||'')}</div>${cldOn()?`<button class="btn btn-ghost btn-sm" data-act="cldTest" style="margin-bottom:10px">בדיקת העלאה</button>`:''}
   </div>
   <div class="h-sec"><span>ייצוא וגיבוי</span></div>
   <div class="card"><div class="small muted" style="margin-bottom:10px">קבצים שנפתחים באקסל, לגיבוי או לרואה החשבון.</div>
@@ -1001,7 +1133,7 @@ function billBlock(t){
   <div class="card"><div class="row"><div class="grow"><div class="num" style="font-family:var(--display);font-weight:800;font-size:30px;line-height:1">${ci.left} <span class="muted" style="font-size:22px">/ ${ci.size}</span></div><div class="small muted">אימונים שנשארו · התחילה ב-${fmtShort(t.card.start)}</div></div><button class="btn btn-primary btn-sm" data-act="renew">חידוש כרטיסייה</button></div>
     <div class="bar ${ci.low?'low':''}" style="margin-top:12px"><i style="width:${ci.left/ci.size*100}%"></i></div>
     <div class="row" style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px"><div class="grow small">תשלום: <b class="${t.card.paid?'paid':'unpaid'}">${t.card.paid?'שולם'+(t.card.paidDate?' ב-'+fmtShort(t.card.paidDate):''):'לא שולם'}</b>${t.card.price?' · <span class="num">₪'+t.card.price+'</span>':''}</div>${t.card.paid?`<button class="btn btn-ghost btn-sm" data-act="markUnpaid" data-id="${t.id}">ביטול סימון</button>`:`<button class="btn btn-ghost btn-sm" data-act="markPaid" data-id="${t.id}">סימון כשולם</button>`}</div>
-    ${t.renewReq?'<div class="banner" style="margin-top:12px">'+I.bell+'<div class="small">המתאמן ביקש לחדש כרטיסייה.</div></div>':''}
+    ${t.renewReq?'<div class="banner" style="margin-top:12px">'+I.bell+'<div class="small">המתאמן ביקש לחדש כרטיסייה'+(t.renewPay&&t.renewPay.amount?' ודיווח על תשלום של '+ils(t.renewPay.amount)+'. בדקו וחדשו':'')+'.</div></div>':''}
     ${t.cardHistory.length?`<details style="margin-top:10px"><summary class="small muted" style="cursor:pointer">כרטיסיות קודמות (${t.cardHistory.length})</summary><div class="stack" style="margin-top:8px;gap:4px">${t.cardHistory.slice().reverse().map(c=>`<div class="row small"><span class="grow muted num">${fmtShort(c.start)} · ${c.size} אימונים</span><span class="num">${c.price?'₪'+c.price:''}</span><b class="${c.paid?'paid':'unpaid'}">${c.paid?'שולם':'לא שולם'}</b></div>`).join('')}</div></details>`:''}
   </div>
 `.replace('<div class="small muted">אימונים שנשארו · התחילה ב-','<div class="small muted">'+(per?`${ils(per)} לאימון${save>0?` (חיסכון ${save}%)`:''} · `:'')+'אימונים שנשארו · התחילה ב-');
@@ -1036,22 +1168,25 @@ function traineeEditor(t){
     ${t.phone?`<div class="row" style="margin-top:12px"><button class="btn btn-wa btn-sm" data-act="wa">${I.wa} הודעה בוואטסאפ</button></div>`:''}
     <div class="row wrap-ok" style="margin-top:12px;gap:6px">${(()=>{const h=achievements(t);return (h.streak?`<span class="chip warn num">${mini(I.flame,12)} רצף ${h.streak}</span>`:'')+`<span class="chip num">${mini(I.medal,12)} ${h.earned.length} הישגים</span>`})()}${a.pct==null?'':`<span class="chip ${a.pct>=80?'good':a.pct>=60?'warn':'bad'} num">התמדה ${a.pct}%</span>`}${t.offline?'<span class="chip">בלי אפליקציה</span>':''}${t.features.log?'<span class="chip cool">מעקב משקלים</span>':''}${t.features.water?'<span class="chip cool">תזכורת מים</span>':''}${t.features.food?'<span class="chip cool">תפריט</span>':''}</div>
   </div>
+  ${pnoteBlock(t)}
   ${billBlock(t)}
   ${fixedBlock(t)}
   ${healthBlock(t)}
-  ${billOf(t)==='online'?vidsCoachBlock(t)+ckTraineeBlock(t,true):''}
+  ${billOf(t)==='online'||t.vids.length?vidsCoachBlock(t):''}${ideasCoachBlock(t)}${goalsBlock(t,true)}${cardioBlock(t,true)}${billOf(t)==='online'||t.checkins.length?ckTraineeBlock(t,true):''}
   ${myReqs.length?`<div class="h-sec"><span>בקשות ממתינות</span></div><div class="stack">${myReqs.map(r=>`<div class="item"><div class="grow small">${fmt(r.date)} · <span class="num">${r.time}</span>${r.note?'<div class="muted">״'+esc(r.note)+'״</div>':''}</div><button class="btn btn-primary btn-sm" data-act="reqOk" data-id="${t.id}|${r.id}">אישור</button><button class="btn btn-ghost btn-sm" data-act="reqNo" data-id="${t.id}|${r.id}">דחייה</button></div>`).join('')}</div>`:''}
   <div class="h-sec"><span>אימונים קרובים</span><button class="btn btn-ghost btn-sm" data-act="addSession" data-id="${t.id}">קביעת אימון</button></div>
   <div class="stack">${up.length?up.map(s=>`<div class="item"><div class="time num" style="font-size:24px;min-width:52px">${s.time}</div><div class="grow">${fmt(s.date)}</div><button class="icon-btn sm" data-act="delSession" data-id="${t.id}|${s.id}" aria-label="ביטול">${I.trash}</button></div>`).join(''):'<div class="empty">אין אימונים קבועים.</div>'}</div>
   ${past.length?`<div class="h-sec"><span>נוכחות אחרונה</span></div><div class="stack">${past.map(s=>`<div class="item" style="flex-wrap:wrap"><div class="grow small">${fmt(s.date)} · <span class="num">${s.time}</span></div><div class="row" style="gap:6px">${attBtns(t,s)}</div></div>`).join('')}</div>`:''}
   <div class="h-sec"><span>תוכנית אימונים</span><button class="btn btn-ghost btn-sm" data-act="pdf">PDF למתאמן</button></div>
   ${t.live?awBanner(t):(t.plan[ui.planIdx]&&t.plan[ui.planIdx].ex.length?`<button class="btn btn-primary btn-block aw-start" data-act="awStart">${mini(I.play,16)} אימון עם ${esc(firstName(t))} · ${esc(t.plan[ui.planIdx].title)}</button>`:'')}
+  ${planAgeRow(t)}
   ${planBlock(t,true)}
   <div class="h-sec"><span>תפריט תזונה</span><button class="btn btn-ghost btn-sm" data-act="addFood">+ ארוחה</button></div>
   ${foodBlock(t,true)}
   ${nutriCoach(t)}
   ${habitsCoach(t)}
   ${weekStripBlock(t,true)}
+  ${perBar()}
   ${workoutsBlock(t,true)}
   ${rmBlock(t)}
   ${reportBlock(t,true)}
@@ -1070,7 +1205,7 @@ function planBlock(t,editable){
   ${day?`<div class="stack" style="margin-top:12px">
     ${!editable&&!t.live?`<button class="btn btn-primary btn-block aw-start" data-act="awStart">${mini(I.play,16)} התחלת אימון · ${esc(day.title)}</button>`:''}
     ${editable?`<div class="row" style="justify-content:flex-end;gap:6px"><button class="btn btn-ghost btn-sm" data-act="editDay">${mini(I.edit,14)} שם היום</button><button class="btn btn-danger btn-sm" data-act="delDay">מחיקת יום</button></div>`:''}
-    ${day.ex.length?day.ex.map((e,i)=>{const l=lastLog(t,e.name),my=t.exNotes[e.name],sg=t.planOnly?null:suggest(t,e.name),ss=e.ss&&i>0;return `<div class="ex ${ss?'ss':''}"><span class="ex-n num">${i+1}</span><div class="grow" style="min-width:0">${ss?`<div class="ss-tag">${mini(I.swap,12)} סופר-סט עם הקודם</div>`:''}<div class="ex-name">${esc(e.name)}</div><div class="ex-meta num">${e.sets} סטים × ${esc(e.reps)} חזרות${hasKg(e)?` · <b style="color:var(--accent2)">${+adjKg(t,e.kg)!==+e.kg?`<s class="muted" style="font-weight:400">${e.kg}</s> ${adjKg(t,e.kg)}`:e.kg} ק״ג</b>`:''}</div>${e.note?`<div class="ex-note"><b>יקיר:</b> ${esc(e.note)}</div>`:''}${my?`<div class="ex-mynote"><b>${editable?esc(firstName(t)):'ההערה שלי'}:</b> ${esc(my)}</div>`:''}${l?`<div class="last num">אחרון: ${l.kg} ק״ג × ${l.reps} · ${fmtShort(l.d)}${l.fail?' · כשל':''}</div>`:''}${sg?`<div class="ex-sug">💡 בפעם הבאה: <b>${kgf(sg.kg)} ק״ג</b></div>`:''}${(()=>{const lv=t.vids.filter(v=>v.ex===e.name).sort((a,b)=>b.at-a.at)[0];if(!lv)return '';const f=t.fb[lv.id];return `<div class="ex-vid">${mini(I.vid,13)} ${f?(f.score?'ציון '+f.score+'/10':'יקיר הגיב'):(editable?'סרטון מחכה לציון':'ממתין לציון של יקיר')}</div>`})()}</div>
+    ${day.ex.length?day.ex.map((e,i)=>{const l=lastLog(t,e.name),my=t.exNotes[e.name],sg=t.planOnly?null:suggest(t,e.name),ss=e.ss&&i>0;return `<div class="ex ${ss?'ss':''}"><span class="ex-n num">${i+1}</span><div class="grow" style="min-width:0">${ss?`<div class="ss-tag">${mini(I.swap,12)} סופר-סט עם הקודם</div>`:''}<button type="button" class="ex-name ex-open" data-act="exOpen" data-v="${esc(e.name)}" aria-label="פתיחת התרגיל ${esc(e.name)}">${esc(e.name)} ${I.next}</button><div class="ex-meta num">${e.sets} סטים × ${esc(e.reps)} חזרות${hasKg(e)?` · <b style="color:var(--accent2)">${+adjKg(t,e.kg)!==+e.kg?`<s class="muted" style="font-weight:400">${e.kg}</s> ${adjKg(t,e.kg)}`:e.kg} ק״ג</b>`:''}</div>${e.note?`<div class="ex-note"><b>יקיר:</b> ${esc(e.note)}</div>`:''}${my?`<div class="ex-mynote"><b>${editable?esc(firstName(t)):'ההערה שלי'}:</b> ${esc(my)}</div>`:''}${l?`<div class="last num">אחרון: ${l.kg} ק״ג × ${l.reps} · ${fmtShort(l.d)}${l.fail?' · כשל':''}</div>`:''}${sg?`<div class="ex-sug">💡 בפעם הבאה: <b>${kgf(sg.kg)} ק״ג</b></div>`:''}${(()=>{const lv=t.vids.filter(v=>v.ex===e.name).sort((a,b)=>b.at-a.at)[0];if(!lv)return '';const f=t.fb[lv.id];return `<div class="ex-vid">${mini(I.vid,13)} ${f?(f.score?'ציון '+f.score+'/10':'יקיר הגיב'):(editable?'סרטון מחכה לציון':'ממתין לציון של יקיר')}</div>`})()}</div>
       <div class="ex-btns">${e.video&&/^https?:\/\//i.test(e.video)?`<a class="icon-btn sm vid" data-act="video" data-v="${esc(e.video)}" data-n="${esc(e.name)}" href="${esc(e.video)}" target="_blank" rel="noopener" aria-label="סרטון הדגמה: ${esc(e.name)}" title="סרטון הדגמה">${I.play}</a>`:''}
       ${editable?`${t.planOnly?'':`<button class="icon-btn sm accent" data-act="logEx" data-v="${esc(e.name)}" aria-label="רישום משקל: ${esc(e.name)}" title="רישום משקל">${I.log}</button>`}<button class="icon-btn sm" data-act="editEx" data-id="${e.id}" aria-label="עריכה">${I.edit}</button><button class="icon-btn sm" data-act="delEx" data-id="${e.id}" aria-label="מחיקה">${I.trash}</button>`:`${billOf(t)==='online'?`<button class="icon-btn sm" data-act="vidUp" data-v="${esc(e.name)}" aria-label="סרטון ליקיר: ${esc(e.name)}" title="סרטון ליקיר">${I.vid}</button>`:''}<button class="icon-btn sm" data-act="exNote" data-v="${esc(e.name)}" aria-label="הערה שלי: ${esc(e.name)}" title="הערה שלי">${I.edit}</button>${t.features.log?`<button class="icon-btn accent" data-act="logEx" data-v="${esc(e.name)}" aria-label="רישום משקל">${I.log}</button>`:''}`}</div></div>`}).join(''):'<div class="empty">אין עדיין תרגילים ביום הזה.</div>'}
     ${editable?`<button class="btn btn-ghost btn-block" data-act="addEx">${mini(I.plus)} הוספת תרגיל</button>`:''}
@@ -1081,17 +1216,18 @@ function foodBlock(t,editable){
   return `<div class="stack">${t.food.map(m=>`<div class="item"><div class="grow" style="min-width:0"><div class="food-meal">${esc(m.meal)}</div><div>${esc(m.text)}</div></div>${editable?`<button class="icon-btn sm" data-act="editFood" data-id="${m.id}" aria-label="עריכה">${I.edit}</button><button class="icon-btn sm" data-act="delFood" data-id="${m.id}" aria-label="מחיקה">${I.trash}</button>`:''}</div>`).join('')}</div>`;
 }
 function progressBlock(t){
-  const exs=[...new Set(t.logs.map(l=>l.ex))];
+  const lg=t.logs.filter(l=>inPer(l.d)),exs=[...new Set(lg.map(l=>l.ex))];
+  if(ui.per&&t.logs.length&&!exs.length)return `<div class="empty">אין רישומי משקלים ב${perName()}.</div>`;
   if(!exs.length)return `<div class="empty"><b>עוד אין רישומים</b>בכל אימון לחצו על + ליד התרגיל ורשמו כמה הרמתם. הגרף ייבנה מעצמו.</div>`;
   if(!exs.includes(ui.progEx))ui.progEx=exs[0];
-  const pts=Object.values(t.logs.filter(l=>l.ex===ui.progEx).reduce((m,l)=>{if(!m[l.d]||m[l.d].kg<l.kg)m[l.d]=l;return m},{})).sort((a,b)=>a.d.localeCompare(b.d));
+  const pts=Object.values(lg.filter(l=>l.ex===ui.progEx).reduce((m,l)=>{if(!m[l.d]||m[l.d].kg<l.kg)m[l.d]=l;return m},{})).sort((a,b)=>a.d.localeCompare(b.d));
   const best=Math.max(...pts.map(p=>p.kg)), diff=+(pts[pts.length-1].kg-pts[0].kg).toFixed(1);
   return `<div class="pills">${exs.map(e=>`<button class="pill ${e===ui.progEx?'on':''}" data-act="progEx" data-v="${esc(e)}">${esc(e)}</button>`).join('')}</div>
   <div class="card" style="margin-top:12px">
-    <div class="row"><div class="grow"><div class="small muted">שיא אישי</div><div class="num" style="font-family:var(--display);font-weight:800;font-size:32px;line-height:1;color:var(--accent2)">${best} <span style="font-size:22px">ק״ג</span></div></div>
-    <span class="chip ${diff>0?'good':diff<0?'bad':''} num">${diff>0?'+':''}${diff} ק״ג מההתחלה</span></div>
+    <div class="row"><div class="grow"><div class="small muted">${ui.per?'השיא ב'+perName():'שיא אישי'}</div><div class="num" style="font-family:var(--display);font-weight:800;font-size:32px;line-height:1;color:var(--accent2)">${best} <span style="font-size:22px">ק״ג</span></div></div>
+    <span class="chip ${diff>0?'good':diff<0?'bad':''} num">${diff>0?'+':''}${diff} ק״ג ${ui.per?'בתקופה':'מההתחלה'}</span></div>
     ${chart(pts)}
-    <div class="stack" style="margin-top:8px;gap:6px">${pts.slice(-4).reverse().map(p=>`<div class="row small"><span class="muted grow num">${fmt(p.d)}</span><b class="num">${p.kg} ק״ג × ${p.reps}</b>${p.kg===best?'<span class="chip good">'+mini(I.trophy,12)+' שיא</span>':''}</div>`).join('')}</div>
+    <div class="stack" style="margin-top:8px;gap:6px">${(ui.per?pts:pts.slice(-4)).slice().reverse().map(p=>`<div class="row small"><span class="muted grow num">${fmt(p.d)}</span><b class="num">${p.kg} ק״ג × ${p.reps}</b>${p.kg===best?'<span class="chip good">'+mini(I.trophy,12)+' שיא</span>':''}</div>`).join('')}</div>
   </div>`;
 }
 let chartN=0;
@@ -1106,14 +1242,15 @@ function chart(pts){
   const line=pts.map((p,i)=>`${i?'L':'M'}${X(i).toFixed(1)},${Y(p.kg).toFixed(1)}`).join('');
   const area=line+`L${X(pts.length-1).toFixed(1)},${H-B}L${X(0).toFixed(1)},${H-B}Z`;
   const lab=[0,Math.floor((pts.length-1)/2),pts.length-1].filter((v,i,a)=>a.indexOf(v)===i);
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="גרף התקדמות" dir="ltr"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff6a2b" stop-opacity=".35"/><stop offset="1" stop-color="#ff6a2b" stop-opacity="0"/></linearGradient></defs>
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="גרף התקדמות" dir="ltr"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ee6c33" stop-opacity=".35"/><stop offset="1" stop-color="#ee6c33" stop-opacity="0"/></linearGradient></defs>
   ${grid}<path d="${area}" fill="url(#${gid})"/><path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
   ${pts.map((p,i)=>`<circle cx="${X(i)}" cy="${Y(p.kg)}" r="${i===pts.length-1?5:3}" fill="${i===pts.length-1?'var(--accent2)':'var(--surface)'}" stroke="var(--accent)" stroke-width="2"/>`).join('')}
   ${lab.map(i=>`<text x="${X(i)}" y="${H-8}" text-anchor="middle" fill="var(--muted)" font-size="10">${fmtShort(pts[i].d)}</text>`).join('')}</svg>`;
 }
 function bodyBlock(t){
-  const b=t.body.slice().sort((x,y)=>x.d.localeCompare(y.d));
-  const head=`<div class="h-sec"><span>מדדי גוף</span><button class="btn btn-ghost btn-sm" data-act="addBody">+ מדידה</button></div>`;
+  const b=t.body.filter(x=>inPer(x.d)).sort((x,y)=>x.d.localeCompare(y.d));
+  const head=`<div class="h-sec"><span>מדדי גוף${ui.per?' · '+perName():''}</span><button class="btn btn-ghost btn-sm" data-act="addBody">+ מדידה</button></div>`;
+  if(ui.per&&t.body.length&&!b.length)return head+`<div class="empty">אין מדידות ב${perName()}.</div>`;
   if(!b.length)return head+`<div class="empty"><b>עוד אין מדידות</b>רשמו משקל והיקפים פעם בשבוע או שבועיים, וכאן יופיע השינוי.</div>`;
   const f=b[0],l=b[b.length-1];
   const M=[['kg','משקל','ק״ג'],['waist','מותניים','ס״מ'],['chest','חזה','ס״מ'],['hips','ירכיים','ס״מ'],['arm','זרוע','ס״מ']];
@@ -1121,14 +1258,14 @@ function bodyBlock(t){
   const has=k=>x=>x[k]!=null&&x[k]!=='',avail=M.filter(([k])=>b.filter(has(k)).length>1),mk=avail.some(m=>m[0]===ui.bodyM)?ui.bodyM:(avail[0]||[])[0];
   const w=mk?b.filter(has(mk)).map(x=>({d:x.d,kg:+x[mk]})):[];
   return head+`<div class="card"><div class="small muted" style="margin-bottom:8px">מדידה אחרונה ${fmtShort(l.d)} · שינוי מאז ${fmtShort(f.d)}</div><div class="metrics">${metrics}</div>${avail.length>1?`<div class="seg body-seg" style="margin-top:12px">${avail.map(([k,n])=>`<button data-act="bodyM" data-v="${k}" class="${k===mk?'on':''}">${n}</button>`).join('')}</div>`:''}${w.length>1?'<div style="margin-top:10px">'+chart(w)+'</div>':''}
-  <div class="stack" style="margin-top:6px;gap:4px">${b.slice(-3).reverse().map(x=>`<div class="row small"><span class="grow muted">${fmt(x.d)}</span><span class="num">${M.filter(([k])=>has(k)(x)).map(([k,n])=>k==='kg'?x.kg+' ק״ג':n+' '+x[k]).join(' · ')}</span><button class="icon-btn sm" data-act="delBody" data-v="${x.d}" aria-label="מחיקת מדידה">${I.trash}</button></div>`).join('')}</div></div>`;
+  <div class="stack" style="margin-top:6px;gap:4px">${(ui.per?b:b.slice(-3)).slice().reverse().map(x=>`<div class="row small"><span class="grow muted">${fmt(x.d)}</span><span class="num">${M.filter(([k])=>has(k)(x)).map(([k,n])=>k==='kg'?x.kg+' ק״ג':n+' '+x[k]).join(' · ')}</span><button class="icon-btn sm" data-act="delBody" data-v="${x.d}" aria-label="מחיקת מדידה">${I.trash}</button></div>`).join('')}</div></div>`;
 }
 function photoBlock(t){
   const ph=DB.photos[t.id]||[];
   const head=`<div class="h-sec"><span>תמונות לפני ואחרי</span><label class="btn btn-ghost btn-sm upload">${mini(I.cam)} הוספה<input type="file" accept="image/*" id="ph-in-${t.id}" data-act="photo" data-id="${t.id}"></label></div>`;
   if(!ph.length)return head+`<div class="empty">צלמו באותה תאורה ובאותה תנוחה כל כמה שבועות. התמונה הראשונה והאחרונה יוצגו זו לצד זו. רק את/ה ויקיר רואים אותן.</div>`;
   const pic=(p,cap,del)=>`<div class="photo"><img src="${esc(p.data)}" alt="${esc(cap)}" loading="lazy"><div class="cap">${esc(cap)}</div>${del?`<button class="icon-btn sm" data-act="delPhoto" data-id="${esc(p.id)}" aria-label="מחיקת תמונה">${I.trash}</button>`:''}</div>`;
-  return head+cmpBlock(t,ph)+(ph.length>1?`<div class="ba">${pic(ph[0],'לפני · '+fmtShort(ph[0].d))}${pic(ph[ph.length-1],'עכשיו · '+fmtShort(ph[ph.length-1].d))}</div><div class="small muted" style="margin:14px 0 8px">כל התמונות</div>`:'')+`<div class="photos">${ph.slice().reverse().map(p=>pic(p,fmtShort(p.d),true)).join('')}</div>`;
+  return head+cmpBlock(t,ph)+(ph.length>1?`<div class="ba">${pic(ph[0],'לפני · '+fmtShort(ph[0].d))}${pic(ph[ph.length-1],'עכשיו · '+fmtShort(ph[ph.length-1].d))}</div><div class="small muted" style="margin:14px 0 8px">${ui.per?'תמונות · '+perName():'כל התמונות'}</div>`:'')+`<div class="photos">${ph.filter(p=>inPer(p.d)).reverse().map(p=>pic(p,fmtShort(p.d),true)).join('')}</div>`;
 }
 function shrink(file,max,q){return new Promise((res,rej)=>{const img=new Image();const u=URL.createObjectURL(file);img.onload=()=>{const k=Math.min(1,max/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(u);res(c.toDataURL('image/jpeg',q))};img.onerror=()=>{URL.revokeObjectURL(u);rej(new Error('img'))};img.src=u})}
 async function uploadPhoto(t,file){
@@ -1149,28 +1286,38 @@ function renderTrainee(){
   const t=T(user.uid);
   if(ui.sum&&ui.sum.tid===t.id){renderSummary(t);return}
   if(ui.aw&&t.live){renderLive(t);return}
+  if(ui.rec){renderRec(t);return}
+  if(ui.walk){renderWalk(t);return}
+  if(ui.meals&&mealsOn()){renderMeals(t);return}
+  ui.meals=false;
   ui.aw=false;
   const online=billOf(t)==='online';
-  if(!['plan','prog','sched','more','vids'].includes(ui.tab)||(online&&ui.tab==='sched')||(!online&&ui.tab==='vids'))ui.tab='plan';
+  if(!['plan','prog','sched','more','vids'].includes(ui.tab)||(online&&ui.tab==='sched'))ui.tab='plan';
   header(`<label class="me" title="שינוי תמונת פרופיל">${avatar(t,40)}<span class="me-cam">${mini(I.cam,11)}</span><input type="file" accept="image/*" id="av-in" data-act="avatar"></label>
     <div class="grow" style="min-width:0"><div class="small muted" style="line-height:1.1">שלום,</div><div class="me-name">${esc(cleanName(t.name))}</div></div>
     <button class="icon-btn" data-act="logout" aria-label="יציאה">${I.out}</button>`);
-  $('#tabs').innerHTML=tabsHTML(online?[['plan','אימון',I.dumb],['vids','סרטונים',I.vid],['prog','התקדמות',I.chart],['more','הגדרות',I.more]]:[['plan','אימון',I.dumb],['prog','התקדמות',I.chart],['sched','לו״ז',I.cal],['more','הגדרות',I.more]]);
+  $('#tabs').innerHTML=tabsHTML(online?[['plan','אימון',I.dumb],['vids','סרטונים',I.vid],['prog','התקדמות',I.chart],['more','הגדרות',I.more]]:[['plan','אימון',I.dumb],['vids','סרטונים',I.vid],['prog','התקדמות',I.chart],['sched','לו״ז',I.cal],['more','הגדרות',I.more]]);
   const ci=cardInfo(t), p=PUB();
   const renewBtn=p.phone?`<a class="btn btn-wa btn-sm" data-act="renewWa" target="_blank" rel="noopener" href="${waLink(p.phone,`היי יקיר, נשארו לי ${ci.left} אימונים בכרטיסייה. אשמח לחדש 💪 ${cleanName(t.name)}`)}">${mini(I.wa,14)} חידוש בוואטסאפ</a>`:(t.renewReq?'<span class="chip warn">נשלח ליקיר</span>':'<button class="btn btn-primary btn-sm" data-act="reqRenew">בקשת חידוש</button>');
   const banner=ci.none?'':ci.left===0?`<div class="banner bad">${I.bell}<div class="grow small"><b>הכרטיסייה נגמרה.</b> כדי לקבוע אימונים חדשים צריך לחדש.</div>${renewBtn}</div>`
     :ci.low?`<div class="banner">${I.bell}<div class="grow small"><b>נשארו ${ci.left} אימונים בכרטיסייה.</b> זה הזמן לחדש.</div>${renewBtn}</div>`:'';
   const planBanner=needsPlan(t)?`<div class="banner">${I.cal}<div class="grow small"><b>עוד לא קבעת אימונים לשבוע הבא.</b> כדאי לשריין שעה לפני שהלו״ז של יקיר מתמלא.</div><button class="btn btn-primary btn-sm" data-act="planNext">לקביעה</button></div>`:'';
-  ensureGs();checkNewBadges(t);checkTraineeNews(t);const ach=achievements(t);
+  ensureGs();checkNewBadges(t);checkTraineeNews(t);checkGoals(t);const ach=achievements(t);
   let body='';
   if(ui.tab==='plan'){
     const nx=sessOf(t).find(s=>s.date+s.time>=today()+nowHM());
     body=`<div class="card hero" style="margin-top:6px"><div class="muted small">${fmt(today())}</div><h1 class="h-display">${nx?(nx.date===today()?'יש אימון היום':'האימון הבא'):'מוכנים לאימון?'}</h1>
       <div class="row wrap-ok small" style="margin-top:10px;gap:8px">${nx?`<span class="chip cool num">${nx.date===today()?'היום':fmt(nx.date)} ב-${nx.time}</span>`:''}${ci.none?(online?`<span class="chip cool">${mini(I.vid,12)} אונליין</span>`:''):`<span class="chip ${ci.low?'bad':'good'} num">${ci.left} אימונים בכרטיסייה</span>`}${ach.streak?`<button class="chip warn num" data-act="tab" data-v="prog" style="border:0;cursor:pointer">${mini(I.flame,12)} רצף ${ach.streak} ${ach.streak===1?'שבוע':'שבועות'}</button>`:''}</div></div>
-      ${msgBanner()}${bdayBanner(t)}${awBanner(t)}${healthOk(t)?'':`<div class="banner bad">${I.note}<div class="grow small"><b>חסרה הצהרת בריאות</b> · 2 דקות, לפני האימון הבא</div><button class="btn btn-primary btn-sm" data-act="hFill">למילוי</button></div>`}${payCard(t)}${banner}${planBanner}${ckDue(t)?`<div class="banner">${I.note}<div class="grow small"><b>צ׳ק-אין שבועי</b> · דקה אחת, ויקיר יודע איך עבר השבוע</div><button class="btn btn-primary btn-sm" data-act="ckOpen">למילוי</button></div>`:''}
-      ${revDue(t)?`<div class="banner">${mini(I.medal,20)}<div class="grow small"><b>נהנית להתאמן עם יקיר?</b> משפט אחד ממך עוזר לו המון</div><button class="btn btn-primary btn-sm" data-act="revOpen">המלצה</button><button class="icon-btn sm" data-act="revSkip" aria-label="לא עכשיו">${I.x}</button></div>`:''}
+      ${msgBanner()}${bdayBanner(t)}${awBanner(t)}${planAdviceTrainee(t)}${healthOk(t)?'':`<div class="banner bad">${I.note}<div class="grow small"><b>חסרה הצהרת בריאות</b> · 2 דקות, לפני האימון הבא</div><button class="btn btn-primary btn-sm" data-act="hFill">למילוי</button></div>`}${payCard(t)}${subSoonCard(t)}${banner}${renewPayCard(t,ci)}${planBanner}${ckDue(t)?`<div class="banner">${I.note}<div class="grow small"><b>צ׳ק-אין שבועי</b> · דקה אחת, ויקיר יודע איך עבר השבוע</div><button class="btn btn-primary btn-sm" data-act="ckOpen">למילוי</button></div>`:''}
+      ${satBanner(t)}${revDue(t)?`<div class="banner">${mini(I.medal,20)}<div class="grow small"><b>נהנית להתאמן עם יקיר?</b> משפט אחד ממך עוזר לו המון</div><button class="btn btn-primary btn-sm" data-act="revOpen">המלצה</button><button class="icon-btn sm" data-act="revSkip" aria-label="לא עכשיו">${I.x}</button></div>`:''}
+      ${readyCard(t)}
+      ${dayBodyCard(t)}
+      ${walkCard(t)}
+      ${recCard(t)}
+      ${mealsCard(t)}
       ${t.features.water?waterCard(t):''}
       ${t.features.nutri?nutriCard(t):''}
+      ${t.features.steps?stepsCard(t):''}
       ${t.features.habits?habitsCard(t):''}
       <div class="h-sec"><span>התוכנית שלי</span><span class="row" style="gap:6px"><button class="btn btn-ghost btn-sm" data-act="pdf" style="text-transform:none;letter-spacing:0">PDF</button><button class="btn btn-ghost btn-sm" data-act="timer" style="text-transform:none;letter-spacing:0">${I.timer} טיימר מנוחה</button></span></div>
       ${planBlock(t,false)}
@@ -1181,10 +1328,14 @@ function renderTrainee(){
     body=`<h1 class="h-display" style="margin-top:6px">ההתקדמות שלי</h1>
     ${a.pct!=null?`<div class="card hero row" style="margin-top:14px"><div class="grow"><div class="small muted">התמדה באימונים</div><div class="num" style="font-family:var(--display);font-weight:800;font-size:32px;line-height:1">${a.pct}%</div></div><div class="small muted num">${a.c} אימונים הושלמו<br>${a.m} פוספסו</div></div>`:''}
     ${weekStripBlock(t)}
+    ${ckTraineeBlock(t)}
     ${chCard(t)}
     ${t.features.report?reportBlock(t):''}
     ${t.features.rm?rmBlock(t):''}
+    ${goalsBlock(t)}
+    ${cardioBlock(t)}
     ${achievementsBlock(t)}
+    ${perBar()}
     ${t.features.log||t.logs.length?workoutsBlock(t):''}
     ${t.features.log?`<div class="h-sec"><span>תרגילים</span></div>${progressBlock(t)}`:`<div class="item" style="margin-top:14px"><div class="grow small muted">רוצה גרף לכל תרגיל? הפעילו ״מעקב משקלים״ בהגדרות.</div><button class="btn btn-ghost btn-sm" data-act="tab" data-v="more">להגדרות</button></div>`}
     ${bodyBlock(t)}${photoBlock(t)}`;
@@ -1200,7 +1351,7 @@ function traineeSched(t,ci,banner){
   const weekItems=wd.flatMap(d=>items(d).map(x=>Object.assign({d},x)));
   const declined=t.requests.filter(r=>r.status==='declined');
   const days=[...Array(14)].map((_,i)=>addDays(td,i));if(!days.includes(ui.bookDay))ui.bookDay=td;if(!ui.bookPicked&&!slotsFor(ui.bookDay).length){const f=days.find(d=>slotsFor(d).some(h=>d!==td||h>nowHM()));if(f)ui.bookDay=f}
-  const busy=POL().wait&&Array.isArray(PUB().busy)?PUB().busy.filter(x=>x.startsWith(ui.bookDay+'|')).map(x=>x.split('|')[1]):[];
+  const busy=Array.isArray(PUB().busy)?PUB().busy.filter(x=>x.startsWith(ui.bookDay+'|')).map(x=>x.split('|')[1]):[];
   const mineAt=new Set([...t.sessions,...t.requests.filter(r=>r.status==='pending'||r.status==='wait')].filter(x=>x.date===ui.bookDay).map(x=>x.time));
   const slots=slotsFor(ui.bookDay);
   const d0=parse(ws),d6=parse(addDays(ws,6));
@@ -1208,7 +1359,7 @@ function traineeSched(t,ci,banner){
   ${ci.none?`<div class="card hero" style="margin-top:14px"><b>${ci.used} אימונים התקיימו</b><div class="small muted">תשלום לפי אימון</div></div>`:`  <div class="card hero row" style="margin-top:14px;gap:16px">
     <div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="42" fill="none" stroke="var(--surface2)" stroke-width="9"/><circle cx="50" cy="50" r="42" fill="none" stroke="${ci.low?'var(--bad)':'var(--accent)'}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C*(1-frac)}"/></svg><div class="lbl"><div><b class="num">${ci.left}</b><span>נשארו</span></div></div></div>
     <div class="grow"><div style="font-weight:700">כרטיסייה של ${ci.size} אימונים</div><div class="small muted num">נוצלו ${ci.used} · התחילה ב-${fmtShort(t.card.start)}</div>
-    ${p.phone?`<a class="btn btn-wa btn-sm" style="margin-top:10px" data-act="renewWa" target="_blank" rel="noopener" href="${waLink(p.phone,`היי יקיר, נשארו לי ${ci.left} אימונים בכרטיסייה. אשמח לחדש 💪 ${cleanName(t.name)}`)}">${mini(I.wa,14)} חידוש בוואטסאפ</a>`:''}</div>
+    ${p.phone?`<a class="btn btn-wa btn-sm" style="margin-top:10px" data-act="renewWa" target="_blank" rel="noopener" href="${waLink(p.phone,`היי יקיר, נשארו לי ${ci.left} אימונים בכרטיסייה. אשמח לחדש 💪 ${cleanName(t.name)}`)}">${mini(I.wa,14)} חידוש בוואטסאפ</a>`:''}${priceListHTML()?`<button class="btn btn-ghost btn-sm" style="margin-top:10px" data-act="priceList">המחירון</button>`:''}</div>
   </div>`}
   ${banner}
   ${declined.length?`<div class="stack" style="margin-top:8px">${declined.map(r=>`<div class="banner bad">${I.x}<div class="grow small">הבקשה ל${fmt(r.date)} ב-${r.time} לא אושרה. נסו שעה אחרת.</div><button class="icon-btn sm" data-act="dismissReq" data-id="${r.id}" aria-label="הסרה">${I.x}</button></div>`).join('')}</div>`:''}
@@ -1221,7 +1372,7 @@ function traineeSched(t,ci,banner){
   <div class="h-sec" id="bookSec"><span>בקשה לקביעת אימון</span></div>
   ${ci.left===0?'<div class="empty"><b>הכרטיסייה נגמרה</b>אחרי החידוש אפשר לבקש אימונים חדשים.</div>':`
   <div class="pills">${days.map(d=>`<button class="daypill ${d===ui.bookDay?'on':''}" style="${slotsFor(d).length?'':'opacity:.4'}" data-act="bookDay" data-v="${d}"><span class="small">${DS[parse(d).getDay()]}</span><b>${parse(d).getDate()}</b><i class="dot ${mineAt.size&&d===ui.bookDay?'has':''}"></i></button>`).join('')}</div>
-  ${slots.length?`<div class="slots" style="margin-top:12px">${slots.map(h=>{const past=ui.bookDay===td&&h<=nowHM();const mine=mineAt.has(h),bz=!mine&&busy.includes(h);return `<button class="slot ${mine?'mine':''} ${past?'past':''} ${bz?'busy':''}" ${past||mine?'disabled':''} data-act="${bz?'waitReq':'request'}" data-v="${h}" ${bz?'aria-label="'+h+' תפוס · רשימת המתנה"':''}>${h}${bz?'<small>תפוס</small>':''}</button>`}).join('')}</div>
+  ${slots.length?`<div class="slots" style="margin-top:12px">${slots.map(h=>{const past=ui.bookDay===td&&h<=nowHM();const mine=mineAt.has(h),bz=!mine&&busy.includes(h),wt=bz&&POL().wait;return `<button class="slot ${mine?'mine':''} ${past?'past':''} ${bz?'busy':''}" ${past||mine||(bz&&!wt)?'disabled':''} data-act="${bz?'waitReq':'request'}" data-v="${h}" ${bz?'aria-label="'+h+' תפוס'+(wt?' · רשימת המתנה':'')+'"':''}>${h}${bz?'<small>תפוס</small>':''}</button>`}).join('')}</div>
   <p class="small muted" style="margin-top:8px">בחרו שעה ונשלח ליקיר בקשה. האימון ייכנס ללו״ז אחרי שיאשר.</p>`:'<div class="empty" style="margin-top:12px"><b>יקיר לא עובד ביום הזה</b>בחרו יום אחר.</div>'}`}`;
 }
 function waterCard(t){
@@ -1233,6 +1384,8 @@ function moreView(t){
   const sw=(k,title,sub)=>`<div class="item"><div class="grow"><b>${title}</b><div class="small muted">${sub}</div></div><label class="switch"><input type="checkbox" id="f-${k}" data-act="feat" data-v="${k}" ${t.features[k]?'checked':''} aria-label="${title}"><span></span></label></div>`;
   return `<h1 class="h-display" style="margin-top:6px">הגדרות</h1>
   <div class="card row" style="margin-top:12px">${avatar(t,64)}<div class="grow" style="min-width:0"><b style="font-size:18px">${esc(cleanName(t.name))}</b><div class="small muted" dir="ltr" style="text-align:end">${esc(t.phone)}</div><div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap"><label class="btn btn-ghost btn-sm upload">${mini(I.cam,14)} תמונת פרופיל<input type="file" accept="image/*" id="av-in2" data-act="avatar"></label><button class="btn btn-ghost btn-sm" data-act="editMe">${mini(I.edit,14)} פרטים</button></div></div></div>
+  ${t.health?`<div class="item" style="margin-top:12px"><div class="grow"><b>הצהרת הבריאות שלי</b><div class="small muted">נחתמה ${fmtShort(t.health.d)}</div></div><button class="btn btn-ghost btn-sm" data-act="hPdf" data-id="${t.id}">${mini(I.download,14)} שמירת עותק</button></div>`:''}
+  ${priceListHTML()?`<button class="item tap" style="margin-top:12px;width:100%" data-act="priceList"><span class="grow" style="text-align:start"><b>המחירון</b><div class="small muted">מחירי האימונים, הכרטיסיות והמנויים</div></span>${I.next}</button>`:''}
   <p class="muted small" style="margin-top:18px">כל אחד בוחר מה מתאים לו. אפשר להפעיל ולכבות בכל רגע.</p>
   <div class="stack">
     ${sw('log','מעקב משקלים','רישום משקל בכל תרגיל וגרף התקדמות')}
@@ -1240,10 +1393,12 @@ function moreView(t){
     ${t.features.water?`<div class="card"><div class="two"><div class="field"><label for="w-every">כל כמה זמן</label><select id="w-every" data-act="water" data-v="every">${[1,1.5,2,3].map(v=>`<option value="${v}" ${t.water.every==v?'selected':''}>כל ${v} שעות</option>`).join('')}</select></div><div class="field"><label for="w-test">בדיקה</label><button id="w-test" class="btn btn-ghost" data-act="testWater">שלחו תזכורת</button></div></div><div class="two"><div class="field"><label for="w-from">משעה</label><input id="w-from" type="time" value="${t.water.from}" data-act="water" data-v="from"></div><div class="field"><label for="w-to">עד שעה</label><input id="w-to" type="time" value="${t.water.to}" data-act="water" data-v="to"></div></div><div class="small muted">התזכורת מופיעה כשהאפליקציה פתוחה.</div></div>`:''}
     ${sw('food','תפריט תזונה','הארוחות שלך, מסודרות לפי שעות היום')}
     ${sw('nutri','יעדי תזונה','קלוריות וחלבון ביום, לפי היעד של יקיר')}
+    ${sw('steps','ספירת צעדים','יעד יומי, עדכון מהיר ומדליות על צעדים')}
     ${sw('habits','הרגלים','צעדים, שינה, תוספים ועוד, עם רצפים')}
     ${sw('rm','כוח ו-1RM','המשקל המקסימלי המשוער ורמת הכוח שלך')}
     ${sw('cmp','השוואת תמונות','מחוון לפני / אחרי ושיתוף')}
     ${sw('report','דוח חודשי','סיכום מעוצב של כל חודש, לשיתוף')}
+    ${t.id===(user||{}).uid?`<div class="item"><div class="grow"><b>צלילי חגיגה</b><div class="small muted">מוזיקה וקונפטי כשמשברים שיא באימון</div></div><label class="switch"><input type="checkbox" data-act="soundSet" ${ls.get('yf-sound',true)?'checked':''} aria-label="צלילי חגיגה"><span></span></label></div>`:''}
   </div>
   ${refCard(t)}
   <div>
@@ -1266,7 +1421,7 @@ function closeSheet(){onSubmit=null;const sc=$('#sheet .scrim');if(!sc||RM){$('#
 const fld=(id,label,attrs='',val='')=>`<div class="field"><label for="${id}">${label}</label><input id="${id}" name="${id}" value="${esc(val)}" ${attrs}></div>`;
 function confirmSheet(title,text,fn,label='כן, למחוק'){sheet(title,`<p class="muted" style="margin-top:0">${text}</p>`,()=>{fn()},label,true)}
 let toastTimer;
-function toast(msg,cls=''){if(!msg)return;$('#toast').innerHTML=`<div class="toast ${cls}">${msg}</div>`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').innerHTML='',cls==='water'||cls==='badge'?6000:2800)}
+function toast(msg,cls=''){if(!msg)return;$('#toast').innerHTML=`<div class="toast ${cls}">${msg}</div>`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').innerHTML='',cls==='water'||cls==='badge'||cls==='err'?6000:2800)}
 
 /* ---------- rest timer ---------- */
 let tEnd=0,tInt=null,actx=null;
@@ -1286,6 +1441,56 @@ function stopTimer(){clearInterval(tInt);tInt=null;const p=$('#timerPill');if(p)
 function beep(){
   try{navigator.vibrate&&navigator.vibrate([300,120,300])}catch(e){}
   try{if(!actx)return;[0,.25,.5].forEach(o=>{const g=actx.createGain(),os=actx.createOscillator();os.frequency.value=880;os.connect(g);g.connect(actx.destination);g.gain.setValueAtTime(.25,actx.currentTime+o);g.gain.exponentialRampToValueAtTime(.001,actx.currentTime+o+.2);os.start(actx.currentTime+o);os.stop(actx.currentTime+o+.22)})}catch(e){}
+}
+/* ---------- שיא חדש באמצע אימון: צליל + קונפטי ---------- */
+function tone(f,at,dur,type='triangle',vol=.2){
+  const g=actx.createGain(),o=actx.createOscillator(),s=actx.currentTime+at;o.type=type;o.frequency.value=f;o.connect(g);g.connect(actx.destination);
+  g.gain.setValueAtTime(.0001,s);g.gain.exponentialRampToValueAtTime(vol,s+.02);g.gain.exponentialRampToValueAtTime(.0001,s+dur);o.start(s);o.stop(s+dur+.03);
+}
+/* big = שיא נפח: פנפרה ארוכה עם בס. אחרת: ארפג׳יו קצר */
+function prSound(big){
+  try{navigator.vibrate&&navigator.vibrate(big?[80,60,80,60,200]:[60,40,120])}catch(e){}
+  if(!ls.get('yf-sound',true))return;
+  try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume&&actx.resume();
+    if(!big){[523.25,659.25,783.99,1046.5].forEach((f,i)=>tone(f,i*.1,.4));tone(1568,.42,.55,'sine',.12)}
+    else{
+      tone(98,0,.7,'sawtooth',.16);tone(196,0,.7,'sine',.2);
+      [[392,0],[392,.15],[392,.3],[523.25,.45],[659.25,.78],[783.99,1.08]].forEach(([f,a])=>tone(f,a,.3,'sawtooth',.09));
+      [523.25,659.25,783.99,1046.5].forEach(f=>tone(f,1.4,1.4,'triangle',.13));tone(2093,1.4,1.2,'sine',.06);
+    }
+  }catch(e){}
+}
+function confetti(n){
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  const c=document.createElement('canvas');c.className='fx-conf';c.width=innerWidth;c.height=innerHeight;document.body.appendChild(c);
+  const g=c.getContext('2d'),col=['#ee6c33','#ffd166','#ffffff','#ff9a62','#f5c542'],W=c.width,H=c.height;
+  const ps=Array.from({length:n},()=>({x:W/2+(Math.random()-.5)*W*.3,y:H*.55,vx:(Math.random()-.5)*14,vy:-8-Math.random()*13,s:5+Math.random()*7,r:Math.random()*6,vr:(Math.random()-.5)*.4,c:col[Math.random()*col.length|0]}));
+  let f=0;(function step(){f++;g.clearRect(0,0,W,H);ps.forEach(p=>{p.vy+=.45;p.x+=p.vx;p.y+=p.vy;p.vx*=.99;p.r+=p.vr;g.save();g.translate(p.x,p.y);g.rotate(p.r);g.fillStyle=p.c;g.globalAlpha=Math.max(0,1-f/150);g.fillRect(-p.s/2,-p.s/3,p.s,p.s*.6);g.restore()});
+    if(f<150)requestAnimationFrame(step);else c.remove()})();
+}
+function celebratePR(pr){
+  const big=pr.vol;prSound(big);confetti(big?170:90);
+  const old=$('#prFx');if(old)old.remove();
+  const d=document.createElement('div');d.id='prFx';d.className='pr-fx'+(big?' big':'');d.dir='rtl';d.setAttribute('role','status');
+  d.innerHTML=`<div class="pr-medal">${mini(I.medal,big?54:42)}</div><b>${esc(pr.title)}</b><span>${esc(pr.sub)}</span>`;
+  document.body.appendChild(d);setTimeout(()=>{d.classList.add('out');setTimeout(()=>d.remove(),400)},big?3600:2800);
+}
+/* בודק אם הסט שזה עתה סומן ✓ שובר שיא: משקל, חזרות במשקל המקסימלי, או נפח האימון. מחזיר null כשאין שיא */
+function livePR(t,ei,si){
+  const L=t.live,e=L.ex[ei],x=e&&e.sets[si];if(!x||x.warm)return null;
+  const kg=+x.kg||0,reps=+x.reps||0,hist=t.logs.filter(l=>l.ex===e.name&&l.wo!==L.id).map(l=>({kg:+l.kg||0,reps:+l.reps||0}));
+  const prior=L.ex.filter(o=>o.name===e.name).flatMap(o=>o.sets.filter(s=>s.done&&!s.warm&&s!==x).map(s=>({kg:+s.kg||0,reps:+s.reps||0})));
+  const all=hist.concat(prior);let set=null,title='',sub='';
+  if(all.length){
+    const mk=Math.max(...all.map(a=>a.kg));
+    if(kg>mk){set='kg';title='שיא אישי חדש!';sub=`${e.name} · ${kgf(kg)} ק״ג (קודם ${kgf(mk)})`}
+    else if(kg===mk){const br=Math.max(0,...all.filter(a=>a.kg===kg).map(a=>a.reps));
+      if(reps>br){set='reps';title='שיא חזרות!';sub=`${e.name} · ${reps} חזרות${kg?' ב-'+kgf(kg)+' ק״ג':''} (קודם ${br})`}}
+  }
+  const today0=workouts(t).find(w=>w.d===today()),prevBest=Math.max(0,...workouts(t).filter(w=>w.d!==today()).map(w=>w.vol));
+  const vol=(today0?today0.vol:0)+musFrom(t,liveLogs(L),[]).vol;
+  if(prevBest>0&&vol>prevBest&&!L.volPR){L.volPR=true;return {set,vol:true,title:'שיא נפח באימון!',sub:`${kgf(vol)} ק״ג, יותר מכל אימון קודם${set?' · וגם '+(set==='reps'?'שיא חזרות':'שיא משקל')+' ב'+e.name:''}`}}
+  return set?{set,title,sub}:null;
 }
 /* ---------- water reminders ---------- */
 setInterval(()=>{
@@ -1308,9 +1513,9 @@ const cur=()=>ui.role==='trainer'?T(ui.sel):(user?T(user.uid):null);
 document.addEventListener('click',async e=>{
   const el=e.target.closest('[data-act]');if(!el)return;
   const a=el.dataset.act,v=el.dataset.v,id=el.dataset.id;
-  if(a==='closeSheet'){if(e.target===el||el.tagName==='BUTTON')closeSheet();return}
+  if(a==='closeSheet'){stopScan();if(e.target===el||el.tagName==='BUTTON')closeSheet();return}
   if(el.tagName==='A'&&el.getAttribute('href')==='#')e.preventDefault();
-  if(['feat','water','pubField','photo','avatar','failToggle','priceSet','pubSet','cldField','billType','cardSize','awIn','autoRest','macroSet','habNum','cmpR'].includes(a))return;
+  if(['feat','water','pubField','photo','avatar','failToggle','priceSet','pubSet','cldField','billType','cardSize','awIn','autoRest','soundSet','mgoalSet','mealsOn','macroSet','habNum','cmpR'].includes(a))return;
   if(a==='tpre'){const s=+v;ls.set('yf-rest',s);document.querySelectorAll('[data-act="tpre"]').forEach(x=>{x.className='btn '+(x===el?'btn-primary':'btn-ghost')+' btn-sm num'});const big=$('#tbig');if(big)big.textContent=mmss(s);return}
   const tr=cur(), day=tr&&tr.plan[ui.planIdx];
   const [tid,sid]=(id||'').split('|');
@@ -1336,7 +1541,8 @@ document.addEventListener('click',async e=>{
     case 'cmpB':ui.cmpB=+v;break;
     case 'cmpShare':{const t=T(id);toast('מכין תמונה…');cmpImage(t).then(f=>{if(!f){toast('לא הצלחנו ליצור תמונה');return}shareImg.f=f;sheet('לפני ואחרי',`<img class="rep-img" src="${URL.createObjectURL(f)}" alt="לפני ואחרי">`,()=>{giveFile(shareImg.f)},'שיתוף / שמירה')});return}
     case 'report':{const t=T(id)||tr;toast('מכין את הדוח…');reportImage(t,v).then(x=>{shareImg.f=x.file;sheet('הדוח של '+ymName(v,{month:'long'}),`<img class="rep-img" src="${x.url}" alt="דוח חודשי">${!x.r.days?'<p class="small muted">לא נרשמו אימונים בחודש הזה.</p>':''}`,()=>{giveFile(shareImg.f)},'שיתוף / שמירה')}).catch(e=>{console.error(e);toast('לא הצלחנו ליצור דוח')});return}
-    case 'eatAdd':return sheet('מה אכלת?',`<div class="cpick">${FOODS.map(([n,k,p])=>`<button type="button" class="pill" data-act="eatPick" data-v="${esc(n)}|${k}|${p}">${esc(n)}</button>`).join('')}</div>${fld('ea-n','מה','placeholder="למשל: חביתה ולחם"')}<div class="two">${fld('ea-k','קלוריות','type="number" min="0" inputmode="numeric"')}${fld('ea-p','חלבון (גרם)','type="number" min="0" inputmode="numeric"')}</div><p class="small muted">לא חייבים להיות מדויקים. הערכה מספיקה.</p>`,fd=>{const k=+fd['ea-k']||0,p=+fd['ea-p']||0;if(!k&&!p){toast('מלאו קלוריות או חלבון');return false}const me=cur(),cut=addDays(today(),-14);me.eat=(Array.isArray(me.eat)?me.eat:[]).filter(e=>e.d>=cut).concat([{d:today(),n:(fd['ea-n']||'').trim(),k,p}]);save(me,'eat');toast('נרשם')},'הוספה');
+    case 'scanOpen':return scanSheet();
+    case 'eatAdd':return sheet('מה אכלת?',`<button type="button" class="btn btn-ghost btn-block" data-act="scanOpen" style="margin-bottom:12px">${mini(I.cam,16)} סריקת ברקוד של מוצר</button><div class="cpick">${FOODS.map(([n,k,p])=>`<button type="button" class="pill" data-act="eatPick" data-v="${esc(n)}|${k}|${p}">${esc(n)}</button>`).join('')}</div>${fld('ea-n','מה','placeholder="למשל: חביתה ולחם"')}<div class="two">${fld('ea-k','קלוריות','type="number" min="0" inputmode="numeric"')}${fld('ea-p','חלבון (גרם)','type="number" min="0" inputmode="numeric"')}</div><p class="small muted">לא חייבים להיות מדויקים. הערכה מספיקה.</p>`,fd=>{const k=+fd['ea-k']||0,p=+fd['ea-p']||0;if(!k&&!p){toast('מלאו קלוריות או חלבון');return false}const me=cur(),cut=addDays(today(),-14);me.eat=(Array.isArray(me.eat)?me.eat:[]).filter(e=>e.d>=cut).concat([{d:today(),n:(fd['ea-n']||'').trim(),k,p}]);save(me,'eat');toast('נרשם')},'הוספה');
     case 'eatPick':{const [n,k,p]=v.split('|'),a=$('#ea-n'),b=$('#ea-k'),c=$('#ea-p');if(a)a.value=n;if(b)b.value=(+b.value||0)?+b.value+ +k:k;if(c)c.value=(+c.value||0)?+c.value+ +p:p;return}
     case 'eatDel':{const t=tr;t.eat=(Array.isArray(t.eat)?t.eat:[]).filter((_,i)=>i!==+v);save(t,'eat');return}
     case 'habTog':{const t=tr,d=today(),h=(t.habits||{}).list||[];const cur0=habVal(t,d,v);t.habits=Object.assign({list:h},t.habits,{log:habLog(t).filter(x=>!(x.d===d&&x.id===v)&&x.d>=addDays(d,-60)).concat(cur0?[]:[{d,id:v,v:1}])});save(t,'habits');return}
@@ -1390,7 +1596,7 @@ document.addEventListener('click',async e=>{
       if(!chg)return sheet('ביטול אימון',`<p style="margin-top:0"><b>${when}</b></p>${polTxt}<p><b style="color:var(--good)">✓ הביטול בלי חיוב.</b></p>`,()=>done(false),'כן, לבטל',true);
       const talk=p.phone?`<a class="btn btn-wa btn-block" style="margin-bottom:6px" data-act="waSent" href="${waLink(p.phone,`היי יקיר, אני צריך/ה לבטל את האימון ב${when} (פחות מ-${pol.hours} שעות לפני). אפשר לדבר על זה? ${cleanName(t.name)}`)}" target="_blank" rel="noopener">${mini(I.wa)} לדבר עם יקיר לפני הביטול</a>`:'';
       return sheet('ביטול מאוחר',`<p style="margin-top:0"><b>${when}</b> · בעוד ${hrs<1?'פחות משעה':Math.floor(hrs)+' שעות'}</p>${polTxt}<p><b style="color:var(--bad)">לפי המדיניות ${cardT?'האימון ייספר בכרטיסייה.':'האימון יחויב.'}</b></p>${talk}`,()=>done(true),'לבטל בכל זאת',true)}
-    case 'waitReq':{const t=tr,d=ui.bookDay;return sheet('השעה תפוסה',`<p style="margin-top:0">${fmt(d)} בשעה <b class="num">${v}</b> כבר תפוסה.</p><p class="muted small">אפשר להיכנס לרשימת המתנה. אם השעה תתפנה, יקיר יאשר לך.</p>`,()=>{const me=cur();me.requests=me.requests.concat([{id:uid(),date:d,time:v,note:'',status:'wait',at:Date.now()}]);save(me,'requests');toast('נכנסת לרשימת ההמתנה')},'לרשימת ההמתנה')}
+    case 'waitReq':if(!POL().wait){toast('השעה הזו כבר תפוסה. בחרו שעה אחרת');return}{const t=tr,d=ui.bookDay;return sheet('השעה תפוסה',`<p style="margin-top:0">${fmt(d)} בשעה <b class="num">${v}</b> כבר תפוסה.</p><p class="muted small">אפשר להיכנס לרשימת המתנה. אם השעה תתפנה, יקיר יאשר לך.</p>`,()=>{const me=cur();me.requests=me.requests.concat([{id:uid(),date:d,time:v,note:'',status:'wait',at:Date.now()}]);save(me,'requests');toast('נכנסת לרשימת ההמתנה')},'לרשימת ההמתנה')}
     case 'fixAdd':{const t=T(id);if(!t)return;return sheet('זמן קבוע · '+esc(t.name),`<div class="two"><div class="field"><label for="fx-d">יום</label><select id="fx-d" name="fx-d">${DAYS.map((d,i)=>`<option value="${i}" ${PUB().days.includes(i)?'':'disabled'}>${d}</option>`).join('')}</select></div>${fld('fx-t','שעה','type="time" step="900" required','18:00')}</div><p class="small muted">האימונים ייקבעו לבד ${POL().weeks} שבועות קדימה. ימי חופש מדולגים.</p>`,fd=>{if(!fd['fx-t'])return false;const me=T(id);me.fixed=me.fixed.concat([{dow:+fd['fx-d'],time:fd['fx-t']}]);save(me,'fixed');setTimeout(syncFixed,50);toast('הזמן הקבוע נשמר')},'שמירה')}
     case 'fixDel':{const t=T(id);if(!t)return;const f=t.fixed[+v];t.fixed.splice(+v,1);if(f)t.sessions=t.sessions.filter(x=>!(x.by==='fixed'&&x.date>today()&&parse(x.date).getDay()===+f.dow&&x.time===f.time));save(t,'fixed','sessions');toast('הוסר, והאימונים הקבועים העתידיים בוטלו');return}
     case 'awSug':{const t=awT();if(!t||!t.live)return;const e=t.live.ex[+v],sg=e&&suggest(t,e.name);if(!sg)return;e.sets.forEach(x=>{if(!x.done&&!x.warm)x.kg=sg.kg});saveLive(t);toast(`עודכן ל-${kgf(sg.kg)} ק״ג`);return}
@@ -1408,6 +1614,45 @@ document.addEventListener('click',async e=>{
       if(mode==='replace'&&t.plan.some(d=>d.ex.length))return confirmSheet('החלפת התוכנית',`להחליף את התוכנית הנוכחית בתבנית ״${esc(tp.name)}״?`,go,'כן, להחליף');closeSheet();go();return}
     case 'tplDel':return confirmSheet('מחיקת תבנית','למחוק את התבנית? תוכניות שכבר נטענו ממנה לא ישתנו.',()=>saveSettings({templates:TPLS().filter(x=>x.id!==v)}),'כן, למחוק');
     case 'ckOpen':return ckSheet(tr);
+    case 'walkStart':return walkStart(v);
+    case 'walkPause':{const W=ui.walk;if(!W)return;if(W.paused){W.rs=Date.now();W.paused=false}else{W.acc=walkEl();W.paused=true}render();return}
+    case 'walkCancel':return confirmSheet('ביטול האימון','לעצור בלי לשמור?',()=>{walkStop();ui.walk=null;render()},'כן, לבטל');
+    case 'walkFinish':return walkFinish();
+    case 'cldTest':{if(!cldOn()){toast('מלאו קודם Cloud name ו-Upload preset');return}toast('בודק העלאה…');
+      const png=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='),c=>c.charCodeAt(0));
+      uploadVideo(new File([png],'test.png',{type:'image/png'}),()=>{},'image').then(()=>toast('✅ החיבור ל-Cloudinary תקין. אפשר להעלות סרטונים','badge')).catch(e=>sheet('בדיקת Cloudinary נכשלה',`<p style="margin-top:0">${esc(upErr(e))}</p><p class="small muted">בדקו ב-Cloudinary: Settings ← Upload ← Upload presets. ה-preset צריך להיות Signing mode: <b>Unsigned</b>, והשם זהה בדיוק.</p>`,()=>{},'סגירה'));return}
+    case 'goalNew':return goalSheet(tr);
+    case 'goalDel':return confirmSheet('מחיקת יעד','למחוק את היעד?',()=>{const me=T(cur().id);me.goals=(me.goals||[]).filter(x=>x.id!==id);save(me,'goals')});
+    case 'feelSet':{const t=tr;if(!t)return;t.feel=(t.feel||[]).filter(x=>x.d!==today()).concat([{d:today(),v:+v}]).slice(-45);save(t,'feel');break}
+    case 'renewPaid':{const t=tr;if(!t)return;t.renewReq=true;t.renewPay={d:today(),amount:cardPriceFor(t,t.card.size)||0};save(t,'renewReq','renewPay');toast('נשלח ליקיר. הוא יחדש לך את הכרטיסייה');return}
+    case 'monthReport':return monthReportSheet(v||ui.incM);
+    case 'reportPdf':return exportReport(v);
+    case 'planAsk':{const t=tr;if(!t)return;t.planReq={d:today(),at:Date.now()};save(t,'planReq');toast('יקיר קיבל את הבקשה 💪');return}
+    case 'dlAsk':{const t=tr;if(!t)return;t.dlReq={d:today(),at:Date.now()};save(t,'dlReq');toast('יקיר קיבל את הבקשה 💪');return}
+    case 'planSkip':ls.set('yf-plskip-'+tr.id,addDays(today(),14));break;
+    case 'dlSkip':ls.set('yf-dlskip-'+tr.id,addDays(today(),7));break;
+    case 'planDone':{const t=T(id);if(!t)return;t.planAt=today();t.planReq=null;t.planSnooze='';save(t,'planAt','planReq','planSnooze');toast('התוכנית סומנה כמרועננת');
+      return waNext('סומן ✅',`רוצה לעדכן את ${esc(firstName(t))} שהתוכנית רועננה?`,t.phone,`היי ${firstName(t)}, רעננתי לך את התוכנית באפליקציה 💪 שווה להציץ לפני האימון הבא. יקיר`,'שליחת עדכון בוואטסאפ')}
+    case 'planLater':{const t=T(id);if(!t)return;t.planSnooze=addDays(today(),30);t.planReq=null;save(t,'planSnooze','planReq');return}
+    case 'dlOpen':{const t=T(id);if(t)dlSheet(t);return}
+    case 'dlLater':{const t=T(id);if(!t)return;t.dlSnooze=addDays(today(),14);t.dlReq=null;save(t,'dlSnooze','dlReq');return}
+    case 'mealNew':return mealSheet(null);
+    case 'mealEdit':return mealSheet(MEALS_ALL().find(x=>x.id===id));
+    case 'mealDel':return confirmSheet('מחיקת ארוחה','למחוק את הארוחה מהרשימה?',()=>{saveSettings({meals:MEALS_ALL().filter(x=>x.id!==id)});setTimeout(syncMeals,0)});
+    case 'mealsOpen':ui.meals=true;window.scrollTo(0,0);break;
+    case 'mealsBack':ui.meals=false;window.scrollTo(0,0);break;
+    case 'mealF':{const [k,x]=v.split('|');ui.mf=Object.assign({g:'all',t:''},ui.mf);ui.mf[k]=x;break}
+    case 'mealLog':{const m=mealList().find(x=>x.id===id),t=tr;if(!m||!t)return;t.eat=(Array.isArray(t.eat)?t.eat:[]).concat([{d:today(),n:m.title,k:+m.kcal||0,p:+m.prot||0}]);save(t,'eat');toast('נוסף ליומן התזונה');break}
+    case 'recOpen':return recSheet();
+    case 'recCat':return recSheet(v);
+    case 'recStart':closeSheet();return recStart(v);
+    case 'recExit':return recExit();
+    case 'recPause':{const R=ui.rec;if(!R)return;if(R.paused){R.rs=Date.now();R.paused=false}else{R.acc=recEl();R.paused=true}render();return}
+    case 'recSkip':{const R=ui.rec,r=R&&REC.find(x=>x.id===R.id);if(!r||!r.steps)return;if(+v>0&&R.i>=r.steps.length-1)return recFinish();const ni=Math.max(0,R.i+(+v));let st=0;for(let k=0;k<ni;k++)st+=r.steps[k].sec*1000;R.acc=st;R.rs=Date.now();R.i=ni;render();return}
+    case 'ideaNew':return ideaSheet(tr);
+    case 'ideaDel':return confirmSheet('מחיקת קישור','למחוק את הקישור מהרשימה?',()=>{const me=T(cur().id);me.ideas=me.ideas.filter(x=>x.id!==id);save(me,'ideas')});
+    case 'ideaAdd':{const t=T(tid),i=t&&t.ideas.find(x=>x.id===sid);if(!i)return;if(!t.plan.length){toast('צרו קודם יום אימון בתוכנית של '+firstName(t));return}return exSheet(t,t.plan[Math.min(ui.planIdx,t.plan.length-1)],null,{name:'',sets:3,reps:'10',video:i.url,note:'',ideaId:i.id})}
+    case 'ideaNo':{const t=T(tid),i=t&&t.ideas.find(x=>x.id===sid);if(!i)return;return sheet('לא מתאים כרגע',`<p class="small muted" style="margin-top:0">אפשר להסביר למתאמן בשורה אחת (לא חובה). הוא יראה את זה ליד הקישור.</p><div class="field"><label for="ni-r">ההסבר של יקיר</label><textarea id="ni-r" name="ni-r" maxlength="300" placeholder="למשל: התרגיל הזה לא מתאים לכתף שלך, נמצא חלופה"></textarea></div>`,fd=>{const me=T(tid),it=me.ideas.find(x=>x.id===sid);if(!it)return;it.st='no';it.reply=(fd['ni-r']||'').trim();save(me,'ideas')},'שמירה')}
     case 'ckReply':{const t=T(tid),c=t&&t.checkins.find(x=>x.wk===sid);if(!c)return;const f=t.ckfb[c.wk]||{};
       return sheet('תגובה · '+esc(t.name),ckHTML(t,c,false)+`<div class="field" style="margin-top:12px"><label for="ck-r">התגובה של יקיר</label><textarea id="ck-r" name="ck-r" maxlength="600" placeholder="למשל: שבוע מצוין! בשבוע הבא ננסה להוסיף עוד אימון">${esc(f.text||'')}</textarea></div>`,fd=>{const tx=(fd['ck-r']||'').trim();if(!tx)return false;const me=T(tid);me.ckfb[c.wk]={text:tx,d:today()};save(me,'ckfb');toast('התגובה נשלחה');
         waNext('התגובה נשלחה ✅',`רוצה לעדכן את ${esc(firstName(me))} בוואטסאפ?`,me.phone,`היי ${firstName(me)}, הגבתי לצ׳ק-אין השבועי שלך באפליקציה 💪 יקיר`,'שליחת עדכון בוואטסאפ')},'שליחה')}
@@ -1419,14 +1664,27 @@ document.addEventListener('click',async e=>{
     case 'wmWeek':ui.wmWeek=addDays(ui.wmWeek||today(),+v);ui.wmDay=null;break;
     case 'awStart':{const t=tr;if(!t)return;if(isCoach)ui.awFor=t.id;ui.aw=true;window.scrollTo(0,0);if(t.live){render();return}t.live=newLive(t,t.plan[ui.planIdx]);save(t,'live');return}
     case 'awOpen':{const t=tr;if(!t||!t.live)return;if(isCoach)ui.awFor=t.id;ui.aw=true;window.scrollTo(0,0);break}
+    case 'perClear':ui.per='';break;
+    case 'perMode':ui.per=perNow(v);break;
+    case 'perNav':{const nx=perShift(+v);if(+v>0&&nx>perNow(perMode()))return;ui.per=nx;break}
+    case 'perNow':ui.per=perNow(perMode());break;
+    case 'exOpen':{const t=ui.aw?awT():tr;if(t)exDetail(t,v);return}
+    case 'dnTap':{const t=tr;if(!t)return;if(v==='steps')return stepsSheet(t);if(v==='sleep')return sleepSheet(t);
+      if(v==='water'){const k='yf-water-'+t.id+'-'+today();ls.set(k,ls.get(k,0)+1);toast('💧 כוס מים נוספה');break}
+      if(v==='food'){const b=document.querySelector('[data-act="eatAdd"]');if(b)b.click();else toast('הפעילו ״יעדי תזונה״ בהגדרות כדי לרשום ארוחות');return}
+      const b=document.querySelector('.aw-start');if(b)b.scrollIntoView({behavior:'smooth',block:'center'});return}
+    case 'stepsEdit':{const t=cur();if(t)stepsSheet(t);return}
     case 'awHide':ui.aw=false;window.scrollTo(0,0);break;
     case 'awDone':{const t=awT();if(!t||!t.live)return;const [ei,si]=(id||'').split('|').map(Number),x=t.live.ex[ei]&&t.live.ex[ei].sets[si];if(!x)return;
       if(!x.done){const row=el.closest('.aw-set'),ik=row&&row.querySelector('[data-id$="|kg"]'),ir=row&&row.querySelector('[data-id$="|reps"]');
         if(ik&&ik.value!=='')x.kg=+ik.value;if(ir&&ir.value!=='')x.reps=+ir.value;
         if(x.kg===''||x.kg==null)x.kg=ik&&ik.placeholder!==''?+ik.placeholder:0;
         if(x.reps===''||x.reps==null){if(ir&&ir.placeholder!==''){x.reps=+ir.placeholder}else{toast('כתבו כמה חזרות עשיתם');if(ir)ir.focus();return}}
-        x.done=true;try{navigator.vibrate&&navigator.vibrate(25)}catch(z){}const nx=t.live.ex[ei+1];if(ls.get('yf-autorest',false)&&!(nx&&nx.ss))startTimer(ls.get('yf-rest',90));
-      }else x.done=false;
+        x.done=true;try{navigator.vibrate&&navigator.vibrate(25)}catch(z){}const nx=t.live.ex[ei+1];
+        const pr=livePR(t,ei,si);if(pr)x.pr=pr.set;
+        if(pr)celebratePR(pr);else if(ls.get('yf-autorest',false)&&!(nx&&nx.ss))startTimer(ls.get('yf-rest',90));
+        if(pr&&ls.get('yf-autorest',false)&&!(nx&&nx.ss))setTimeout(()=>startTimer(ls.get('yf-rest',90)),3200);
+      }else{x.done=false;delete x.pr}
       saveLive(t);return}
     case 'awSet':{const t=awT();if(!t||!t.live)return;const [ei,si]=(id||'').split('|').map(Number);return awNoteSheet(t,ei,si)}
     case 'awExNote':{const t=awT();if(!t||!t.live)return;return awNoteSheet(t,+v,null)}
@@ -1451,6 +1709,12 @@ document.addEventListener('click',async e=>{
     case 'sumText':{if(!sumState)return;const txt=sumText(T(sumState.t),sumState.sd);(navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast('הטקסט הועתק')).catch(()=>toast('לא הצלחנו להעתיק'));return}
     case 'delWo':return confirmSheet('מחיקת האימון','למחוק את האימון הזה וכל הסטים שלו?',()=>{const t=tr;if(!t)return;t.wos=t.wos.filter(x=>x.id!==v);t.logs=t.logs.filter(l=>l.wo!==v);save(t,'wos','logs');toast('האימון נמחק')},'כן, למחוק');
     case 'invite':return inviteSheet();
+    case 'weekly':return weeklySheet();
+    case 'waAll':return broadcastSheet();
+    case 'wkSend':{const t=T(id);if(!t)return;el.href=waLink(t.phone,wkText(t,($('#wk-x')||{}).value));const s0=ls.get(wkKey(),[]);if(!s0.includes(id))ls.set(wkKey(),s0.concat([id]));el.className='btn btn-ghost btn-sm';el.textContent='נשלח ✓';return}
+    case 'bcSend':{const t=T(id),ta=$('#wa-t'),raw=ta?ta.value.trim():'';if(!t)return;if(!raw){e.preventDefault();toast('כתבו קודם את ההודעה');return}el.href=waLink(t.phone,bcText(t,raw));el.className='btn btn-ghost btn-sm';el.textContent='נשלח ✓';return}
+    case 'bcTpl':{const ta=$('#wa-t');if(ta){ta.value=BC_TPL[v]||'';ta.focus()}return}
+    case 'bcCopy':{const ta=$('#wa-t'),raw=ta?ta.value.trim():'';if(!raw){toast('כתבו קודם את ההודעה');return}const txt=raw.replace(/\{שם\}/g,'').replace(/\s+,/g,',').replace(/\s{2,}/g,' ');try{navigator.clipboard.writeText(txt).then(()=>toast('ההודעה הועתקה'),()=>toast('לא הצלחתי להעתיק'))}catch(x){toast('לא הצלחתי להעתיק')}return}
     case 'copyInvite':{const u=appUrl();(navigator.clipboard?navigator.clipboard.writeText(u):Promise.reject()).then(()=>toast('הקישור הועתק')).catch(()=>toast('לא הצלחנו להעתיק. אפשר לסמן את הקישור ולהעתיק ידנית'));return}
     case 'allVids':ui.allVids=!ui.allVids;break;
     case 'vidsCleaned':saveSettings({cleanedAt:vidCut()});toast('מעולה, התזכורת אופסה');return;
@@ -1463,6 +1727,16 @@ document.addEventListener('click',async e=>{
     case 'addCardPrice':{const P=PRICES(),F=P.fmt[FMTN[ui.fmtP]?ui.fmtP:'solo'];F.cards.push({size:(F.cards.length?F.cards[F.cards.length-1].size:0)+10,price:0});savePrices(P);return}
     case 'delCardPrice':{const P=PRICES();P.fmt[FMTN[ui.fmtP]?ui.fmtP:'solo'].cards.splice(+v,1);savePrices(P);return}
     case 'bizTab':ui.bizTab=v;window.scrollTo(0,0);break;
+    case 'goLeads':ui.tab='biz';ui.bizTab='lead';ui.leadF='open';ui.sel=null;window.scrollTo(0,0);break;
+    case 'leadF':ui.leadF=v;break;
+    case 'leadEdit':return leadSheet(v);
+    case 'leadSt':{const [lid,st]=v.split('|');saveLeads(LEADS().map(x=>x.id===lid?Object.assign({},x,{st,closed:st==='open'?'':today()}):x));toast(st==='won'?'מעולה! אחרי שיירשם באפליקציה הוא יופיע ברשימת הממתינים לאישור':st==='lost'?'הועבר ל״לא רלוונטי״':'הוחזר לפתוחים');return}
+    case 'leadDel':{const l=LEADS().find(x=>x.id===v);return confirmSheet('מחיקת מתעניין',`למחוק את ${esc(l?l.name:'')}?`,()=>saveLeads(LEADS().filter(x=>x.id!==v)))}
+    case 'pnote':return pnoteSheet(T(id));
+    case 'priceList':return priceListSheet();
+    case 'prSent':{const s0=ls.get('yf-prsent',[]),add=v.split(',');ls.set('yf-prsent',s0.concat(add).slice(-400));if(el.tagName==='A'){setTimeout(render,400);return}break}
+    case 'satPick':{const t=tr;if(!t)return;return satSheet(t,+v)}
+    case 'satLater':{const t=tr;if(!t)return;ls.set('yf-satlater-'+t.id,addDays(today(),14));break}
     case 'fmtP':ui.fmtP=v;break;
     case 'finF':ui.finF=v;break;
     case 'exp':exportData(v);return;
@@ -1529,7 +1803,7 @@ document.addEventListener('click',async e=>{
     case 'pdfView':return pdfPreviewSheet();
     case 'woOpen':{const w=workouts(tr).find(x=>x.d===v);if(!w)return;return sheet('האימון של '+fmt(v),workoutCard(tr,w,{logs:true,del:true}),()=>{},'סגירה')}
     case 'delLog':{const l=tr.logs[+v];if(!l)return;return confirmSheet('מחיקת רישום',`למחוק את הרישום של ${esc(l.ex)} (${kgf(l.kg)} ק״ג × ${esc(l.reps)})?`,()=>{tr.logs.splice(+v,1);save(tr,'logs');toast('הרישום נמחק')})}
-    case 'musCycle':{const h=$('#e-mus');if(!h)return;const m=JSON.parse(h.value),st=m.p.includes(v)?'p':m.s.includes(v)?'s':'',nx=st===''?'p':st==='p'?'s':'';m.p=m.p.filter(x=>x!==v);m.s=m.s.filter(x=>x!==v);if(nx)m[nx].push(v);h.value=JSON.stringify(m);h.dataset.touched='1';el.className='mchip '+nx;return}
+    case 'musCycle':{const h=$('#e-mus');if(!h)return;const m=JSON.parse(h.value),st=m.p.includes(v)?'p':m.s.includes(v)?'s':'',nx=st===''?'p':st==='p'?'s':'';m.p=m.p.filter(x=>x!==v);m.s=m.s.filter(x=>x!==v);if(nx)m[nx].push(v);h.value=JSON.stringify(m);h.dataset.touched='1';el.className='mchip '+nx;refreshMusPrev();return}
     /* food */
     case 'addFood':return foodSheet(tr);
     case 'editFood':return foodSheet(tr,tr.food.find(x=>x.id===id));
@@ -1539,7 +1813,7 @@ document.addEventListener('click',async e=>{
     case 'delBody':tr.body=tr.body.filter(x=>x.d!==v);save(tr,'body');return;
     case 'delPhoto':return confirmSheet('מחיקת תמונה','למחוק את התמונה לצמיתות?',()=>{api.del('photos',id)});
     /* trainee */
-    case 'request':{const t=tr;return sheet('בקשה לאימון',`<p style="margin-top:0">${fmt(ui.bookDay)} בשעה <b class="num">${v}</b></p>${fld('r-note','הערה ליקיר (לא חובה)','maxlength="120" placeholder="למשל: אפשר גם חצי שעה אחר כך"')}<p class="small muted">יקיר יקבל את הבקשה ויאשר. אחרי האישור האימון ייכנס ללו״ז שלך.</p>`,fd=>{const date=ui.bookDay,note=(fd['r-note']||'').trim();t.requests=t.requests.concat([{id:uid(),date,time:v,note,status:'pending',at:Date.now()}]);save(t,'requests');toast('הבקשה נשלחה ליקיר');
+    case 'request':{const t=tr;if((PUB().busy||[]).includes(ui.bookDay+'|'+v)){toast('השעה הזו כבר תפוסה. בחרו שעה אחרת');return}return sheet('בקשה לאימון',`<p style="margin-top:0">${fmt(ui.bookDay)} בשעה <b class="num">${v}</b></p>${fld('r-note','הערה ליקיר (לא חובה)','maxlength="120" placeholder="למשל: אפשר גם חצי שעה אחר כך"')}<p class="small muted">יקיר יקבל את הבקשה ויאשר. אחרי האישור האימון ייכנס ללו״ז שלך.</p>`,fd=>{const date=ui.bookDay,note=(fd['r-note']||'').trim();t.requests=t.requests.concat([{id:uid(),date,time:v,note,status:'pending',at:Date.now()}]);save(t,'requests');toast('הבקשה נשלחה ליקיר');
         waNext('הבקשה נשלחה ✅','יקיר יראה אותה באפליקציה. רוצה לעדכן אותו גם בוואטסאפ?',PUB().phone,`היי יקיר, ביקשתי אימון ב${fmt(date)} בשעה ${v}${note?' ('+note+')':''}. אשמח לאישור 🙏 ${cleanName(t.name)}`,'עדכון ליקיר בוואטסאפ')},'שליחת בקשה')}
     case 'planNext':{const w=nextWeek();ui.bookDay=w.find(d=>slotsFor(d).length)||w[0];ui.bookPicked=true;ui.wk=w[0];ui.tab='sched';render();const b=$('#bookSec');if(b)b.scrollIntoView({behavior:'smooth',block:'start'});return}
     case 'cancelReq':case 'dismissReq':tr.requests=tr.requests.filter(x=>x.id!==id);save(tr,'requests');toast(a==='cancelReq'?'הבקשה בוטלה':'');return;
@@ -1557,8 +1831,12 @@ document.addEventListener('click',async e=>{
 document.addEventListener('change',e=>{
   const el=e.target.closest('[data-act]');if(!el)return;const a=el.dataset.act;
   if(a==='awIn'){const t=awT();if(!t||!t.live)return;const [ei,si,k]=el.dataset.id.split('|'),x=t.live.ex[+ei]&&t.live.ex[+ei].sets[+si];if(!x)return;x[k]=el.value===''?'':+el.value;saveLive(t,false);return}
+  if(a==='mgoalSet'){const t=cur();if(!t)return;t.mgoal=el.value;save(t,'mgoal');toast('נשמר');return}
+  if(a==='mealsOn'){saveSettings({mealsOn:el.checked});setTimeout(syncMeals,0);toast(el.checked?'הארוחות מוצגות למתאמנים':'הארוחות מוסתרות מהמתאמנים');return}
   if(a==='macroSet'){const t=cur();if(!t)return;t.macro=Object.assign({},t.macro||{},{[el.dataset.v]:Math.max(0,+el.value||0)});save(t,'macro');toast('היעד נשמר');return}
   if(a==='habNum'){const t=cur(),d=today(),id=el.dataset.v,val=el.value===''?null:+el.value;t.habits=Object.assign({list:[]},t.habits,{log:habLog(t).filter(x=>!(x.d===d&&x.id===id)&&x.d>=addDays(d,-60)).concat(val==null?[]:[{d,id,v:val}])});save(t,'habits');return}
+  if(a==='plShow'){const n=Object.assign(pubPrices(),{show:el.checked});DB.pub=Object.assign({},PUB(),{prices:n});api.set('pub','main',{prices:n});toast(el.checked?'המתאמנים רואים את המחירון':'המחירון מוסתר מהמתאמנים');return}
+  if(a==='soundSet'){ls.set('yf-sound',el.checked);if(el.checked)prSound(false);return}
   if(a==='autoRest'){ls.set('yf-autorest',el.checked);toast(el.checked?'הטיימר יופעל אחרי כל סט':'הטיימר האוטומטי כבוי');return}
   if(a==='billType'){const dyn=$('#b-dyn');if(!dyn)return;const t=dyn.dataset.tid?T(dyn.dataset.tid):null;dyn.innerHTML=billDyn($('#b-type').value,$('#b-fmt').value,t,!!dyn.dataset.new);return}
   if(a==='cardSize'){const fm=($('#b-fmt')||{}).value||el.dataset.fmt||'solo',tt=el.dataset.tid?T(el.dataset.tid):{fmt:fm},pr=$('#c-price'),v=el.dataset.tid?cardPriceFor(tt,el.value):((PRICES().fmt[fm].cards.find(x=>x.size===+el.value)||{}).price||0);if(v&&pr)pr.value=v;return}
@@ -1598,6 +1876,103 @@ function showAuthErr(m,kind){const el=$('#authErr');if(el){el.textContent=m||'';
    ========================================================= */
 const planClients=()=>Object.keys(DB.coach).filter(id=>DB.coach[id]&&DB.coach[id].planOnly).map(norm).sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
 function saveSettings(o){DB.coach.settings=Object.assign({},DB.coach.settings||{},o);api.set('coach','settings',o);render()}
+/* =========================================================
+   PRIVATE NOTES + LEADS — נשמרים ב-coach/settings (רק יקיר קורא; את coach/{uid} המתאמן יכול לקרוא, לכן לא שם)
+   pnotes {uid: {text, at}} · leads [{id, name, phone, src, note, next, st: open|won|lost, at}]
+   ========================================================= */
+const PNOTES=()=>((DB.coach.settings||{}).pnotes)||{};
+function pnoteBlock(t){
+  const n=PNOTES()[t.id];
+  return `<div class="h-sec"><span>הערות פרטיות</span><button class="btn btn-ghost btn-sm" data-act="pnote" data-id="${t.id}">${mini(I.edit,14)} ${n&&n.text?'עריכה':'הוספה'}</button></div>
+  <div class="card">${n&&n.text?`<div style="white-space:pre-wrap">${esc(n.text)}</div><div class="small muted" style="margin-top:8px">עודכן ${fmtShort(n.at)} · רק אתה רואה</div>`:'<div class="small muted">רק אתה רואה את זה, לא המתאמן. למשל: מעדיף אימונים קצרים, כאב בברך, להיזהר בסקוואט.</div>'}</div>`;
+}
+function pnoteSheet(t){
+  const n=PNOTES()[t.id]||{};
+  sheet('הערות פרטיות · '+esc(cleanName(t.name)),`<p class="small muted" style="margin-top:0">רק אתה רואה את ההערות האלה. המתאמן לא רואה אותן.</p><div class="field"><label for="pn-t">הערות</label><textarea id="pn-t" name="pn-t" maxlength="2000" rows="6">${esc(n.text||'')}</textarea></div>`,fd=>{
+    const P=Object.assign({},PNOTES());P[t.id]={text:(fd['pn-t']||'').trim(),at:today()};saveSettings({pnotes:P});toast('נשמר');
+  });
+}
+const LEAD_SRC=['אינסטגרם','פייסבוק','טיקטוק','חבר/ה המליצו','וואטסאפ','גוגל','אחר'];
+const LEADS=()=>((DB.coach.settings||{}).leads)||[];
+const leadSt=l=>l.st||'open';
+const leadsDue=()=>LEADS().filter(l=>leadSt(l)==='open'&&l.next&&l.next<=today());
+function saveLeads(L){saveSettings({leads:L})}
+function leadRow(l){
+  const open=leadSt(l)==='open',due=open&&l.next&&l.next<=today(),fn=String(l.name).split(' ')[0];
+  return `<div class="card"><div class="row"><div class="grow" style="min-width:0"><b>${esc(l.name)}</b>${l.src?` <span class="chip">${esc(l.src)}</span>`:''}${l.st==='won'?' <span class="chip good">נרשם ✓</span>':l.st==='lost'?' <span class="chip">לא רלוונטי</span>':''}
+    ${l.phone?`<div class="small muted num" dir="ltr" style="text-align:end">${esc(l.phone)}</div>`:''}</div><button class="icon-btn sm" data-act="leadEdit" data-v="${l.id}" aria-label="עריכה">${I.edit}</button></div>
+    ${l.note?`<div class="small" style="margin-top:8px;white-space:pre-wrap">${esc(l.note)}</div>`:''}
+    <div class="small muted" style="margin-top:8px">נוסף ${fmtShort(l.at)}${l.next&&open?` · <span class="chip ${due?'warn':''}">לחזור ${l.next===today()?'היום':fmtShort(l.next)}</span>`:''}</div>
+    <div class="row wrap-ok" style="gap:6px;margin-top:10px">${waPhone(l.phone)?`<a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${waLink(l.phone,`היי ${fn}, כאן יקיר 💪 `)}">${mini(I.wa,14)} וואטסאפ</a><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${waLink(l.phone,`היי ${fn}, הנה הקישור לאפליקציה שלי. נרשמים, אני מאשר ומתחילים 💪 ${appUrl()}`)}">קישור לאפליקציה</a>`:''}
+    ${open?`<button class="btn btn-ghost btn-sm" data-act="leadSt" data-v="${l.id}|won">${mini(I.check,14)} נרשם</button><button class="btn btn-ghost btn-sm" data-act="leadSt" data-v="${l.id}|lost">לא רלוונטי</button>`:`<button class="btn btn-ghost btn-sm" data-act="leadSt" data-v="${l.id}|open">החזרה לפתוחים</button>`}</div></div>`;
+}
+function bizLeads(){
+  const L=LEADS(),f=ui.leadF||'open',cnt=k=>L.filter(l=>leadSt(l)===k).length;
+  const list=L.filter(l=>leadSt(l)===f).sort((a,b)=>f==='open'?String(a.next||'9999').localeCompare(String(b.next||'9999')):String(b.closed||b.at||'').localeCompare(String(a.closed||a.at||'')));
+  const won=cnt('won'),closed=won+cnt('lost');
+  return `<div class="row" style="justify-content:space-between;margin-top:14px;flex-wrap:wrap;gap:8px"><div class="small muted grow">אנשים שפנו ועוד לא נרשמו. רק אתה רואה.</div><button class="btn btn-primary" data-act="leadEdit" data-v="new">${mini(I.plus,18)} מתעניין חדש</button></div>
+  <div class="seg" style="margin-top:12px;display:grid;grid-template-columns:repeat(3,1fr)">${[['open','פתוחים'],['won','נרשמו'],['lost','לא רלוונטי']].map(([k,n])=>`<button data-act="leadF" data-v="${k}" class="${f===k?'on':''}">${n} · ${cnt(k)}</button>`).join('')}</div>
+  ${closed>=3?`<div class="small muted" style="margin-top:10px">${Math.round(won/closed*100)}% מהפניות שנסגרו הפכו למתאמנים</div>`:''}
+  ${leadSrcBlock(L)}
+  <div class="stack" style="margin-top:12px">${list.length?list.map(leadRow).join(''):`<div class="empty">${f==='open'?'<b>אין מתעניינים פתוחים</b>מישהו שאל על אימונים? מוסיפים אותו כאן עם תאריך לחזור אליו, והוא יופיע בלו״ז ביום הזה.':'אין כאן אף אחד עדיין.'}</div>`}</div>`;
+}
+/* מאיפה מגיעים המתעניינים, וכמה מהם נרשמו בפועל */
+function leadSrcBlock(L){
+  if(L.length<2)return '';
+  const g={};L.forEach(l=>{const k=l.src||'לא צוין';g[k]=g[k]||{n:0,won:0};g[k].n++;if(l.st==='won')g[k].won++});
+  const rows=Object.entries(g).sort((a,b)=>b[1].won-a[1].won||b[1].n-a[1].n),mx=Math.max(...rows.map(([,x])=>x.n));
+  return `<div class="card" style="margin-top:12px"><b>מאיפה הם מגיעים</b><div class="small muted" style="margin:2px 0 10px">כמה פנו מכל מקור, וכמה מהם נרשמו בפועל</div>
+  <div class="stack" style="gap:10px">${rows.map(([k,x])=>`<div><div class="row small"><span class="grow">${esc(k)}</span><span class="num">${x.n===1?'פנייה אחת':x.n+' פניות'} · <b style="color:var(--good)">${x.won} נרשמו</b>${x.n>=2?` · ${Math.round(x.won/x.n*100)}%`:''}</span></div><span class="bar" style="margin-top:4px"><i style="width:${x.n/mx*100}%"></i></span></div>`).join('')}</div></div>`;
+}
+function leadSheet(id){
+  const L=LEADS(),l=L.find(x=>x.id===id)||{};
+  sheet(l.id?'עריכת מתעניין':'מתעניין חדש',fld('ld-name','שם','required',l.name||'')+fld('ld-phone','טלפון','type="tel" dir="ltr" inputmode="tel"',l.phone||'')+
+    `<div class="two"><div class="field"><label for="ld-src">מאיפה הגיע</label><select id="ld-src" name="ld-src"><option value="">—</option>${LEAD_SRC.map(x=>`<option ${x===l.src?'selected':''}>${x}</option>`).join('')}</select></div><div class="field"><label for="ld-next">לחזור אליו בתאריך</label><input id="ld-next" name="ld-next" type="date" value="${esc(l.id?(l.next||''):addDays(today(),2))}"></div></div>
+    <div class="field"><label for="ld-note">הערות</label><textarea id="ld-note" name="ld-note" maxlength="600" placeholder="למשל: רוצה לרדת במשקל, פנוי בערבים, שאל על מחיר כרטיסייה">${esc(l.note||'')}</textarea></div>
+    ${l.id?`<button type="button" class="linkish" style="color:var(--bad)" data-act="leadDel" data-v="${l.id}">מחיקה</button>`:''}`,fd=>{
+    const name=(fd['ld-name']||'').trim();if(!name){toast('צריך שם');return false}
+    const o={name,phone:(fd['ld-phone']||'').trim(),src:fd['ld-src']||'',next:fd['ld-next']||'',note:(fd['ld-note']||'').trim()};
+    saveLeads(l.id?L.map(x=>x.id===l.id?Object.assign({},x,o):x):L.concat([Object.assign({id:uid(),st:'open',at:today()},o)]));toast('נשמר');
+  });
+}
+/* שיאים מהשבוע האחרון שעוד לא נשלחה עליהם ברכה. שורה אחת לכל מתאמן, כל השיאים בהודעה אחת */
+function prCongratsBlock(){
+  const from=addDays(today(),-6),sent=ls.get('yf-prsent',[]);
+  const rows=tList().map(t=>{const rs=records(t).filter(r=>r.d>=from&&!sent.includes(prKey(t,r)));return {t,rs}}).filter(x=>x.rs.length);
+  if(!rows.length)return '';
+  return `<div class="h-sec"><span>שיאים חדשים · מגיע להם כל הכבוד 🔥</span></div><div class="stack">${rows.map(({t,rs})=>{
+    const names=[...new Set(rs.map(r=>r.type==='vol'?'נפח אימון':r.ex))],keys=rs.map(r=>prKey(t,r)).join(',');
+    const txt=`היי ${firstName(t)}, ראיתי ששברת שיא ${names.length>1?'ב'+names.slice(0,-1).join(', ב')+' וב'+names[names.length-1]:'ב'+names[0]}! כל הכבוד, ככה ממשיכים 💪🔥 יקיר`;
+    return `<div class="item">${avatar(t,36)}<div class="grow" style="min-width:0"><b>${esc(cleanName(t.name))}</b><div class="small muted">${rs.length===1?'שיא':rs.length+' שיאים'}: ${esc(names.join(', '))}</div></div>${t.phone?`<a class="btn btn-wa btn-sm" data-act="prSent" data-v="${esc(keys)}" href="${waLink(t.phone,txt)}" target="_blank" rel="noopener">${mini(I.wa,14)} ברכה</a>`:''}<button class="icon-btn sm" data-act="prSent" data-v="${esc(keys)}" aria-label="הסתרה">${I.x}</button></div>`}).join('')}</div>`;
+}
+const prKey=(t,r)=>t.id+'|'+r.d+'|'+(r.type==='vol'?'vol':r.ex);
+/* סקר שביעות רצון: פעם ב-90 יום (אחרי 3 שבועות באפליקציה). members.sat [{d, score 1-5, text}]. רק יקיר רואה את התשובות */
+const satDue=t=>{if(t.self||!t.approved)return false;const L=t.sat||[],last=L.length?L[L.length-1].d:'',j=t.joinedAt||'';
+  return (!j||j<=addDays(today(),-21))&&(!last||last<=addDays(today(),-90))&&ls.get('yf-satlater-'+t.id,'')<=today()};
+function satBanner(t){
+  if(!satDue(t))return '';
+  return `<div class="card" style="margin-top:12px"><b>כמה את/ה מרוצה מהאימונים עם יקיר?</b><div class="small muted" style="margin:2px 0 10px">שאלה אחת, 10 שניות. רק יקיר רואה את התשובה.</div>
+  <div class="row" style="gap:6px;justify-content:space-between">${[1,2,3,4,5].map(n=>`<button class="btn btn-ghost grow" style="padding-inline:0;font-size:22px" data-act="satPick" data-v="${n}" aria-label="${n} מתוך 5">${['😞','😕','🙂','😀','🤩'][n-1]}</button>`).join('')}</div>
+  <button class="linkish" style="display:block;margin:10px auto 0" data-act="satLater">אחר כך</button></div>`;
+}
+function satSheet(t,n){
+  sheet('תודה! '+['😞','😕','🙂','😀','🤩'][n-1],`<p class="muted" style="margin-top:0">${n<=3?'מה היה יכול להיות טוב יותר?':'יש משהו שתרצה/י להוסיף?'} (לא חובה)</p><div class="field"><label for="sat-t">הערה ליקיר</label><textarea id="sat-t" name="sat-t" maxlength="500" placeholder="${n<=3?'למשל: הייתי רוצה יותר גיוון באימונים':'למשל: האימונים מעולים, הכי אוהב את...'}"></textarea></div>`,fd=>{
+    const me=T(t.id);me.sat=(me.sat||[]).concat([{d:today(),score:n,text:(fd['sat-t']||'').trim()}]).slice(-12);save(me,'sat');toast('תודה! התשובה נשלחה ליקיר');
+  },'שליחה');
+}
+function satBlock(){
+  const all=tList().flatMap(t=>(t.sat||[]).map(x=>({t,x}))).sort((a,b)=>b.x.d.localeCompare(a.x.d));
+  if(!all.length)return `<div class="h-sec"><span>שביעות רצון</span></div><div class="empty small">כל מתאמן מקבל פעם ב-3 חודשים שאלה קצרה באפליקציה: כמה הוא מרוצה, 1 עד 5. התשובות יופיעו כאן, ורק אתה רואה אותן.</div>`;
+  const latest=tList().map(t=>(t.sat||[]).slice(-1)[0]).filter(Boolean),avg=latest.reduce((a,x)=>a+x.score,0)/latest.length;
+  const E=['😞','😕','🙂','😀','🤩'];
+  return `<div class="h-sec"><span>שביעות רצון · ${latest.length} ענו</span></div>
+  <div class="card"><div class="row"><div class="grow"><div class="small muted">ממוצע (התשובה האחרונה של כל מתאמן)</div><div class="num" style="font-family:var(--display);font-weight:800;font-size:30px;line-height:1.1">${avg.toFixed(1)} <span class="muted" style="font-size:18px">מתוך 5</span></div></div><span style="font-size:34px">${E[Math.max(0,Math.min(4,Math.round(avg)-1))]}</span></div>
+  <div class="stack" style="margin-top:12px;gap:8px">${all.slice(0,8).map(({t,x})=>`<button class="item tap" data-act="openT" data-id="${t.id}"><span style="font-size:22px">${E[x.score-1]}</span><span class="grow" style="min-width:0"><b style="display:block">${esc(cleanName(t.name))} <span class="small muted">· ${fmtShort(x.d)}</span></b>${x.text?`<span class="small">״${esc(x.text)}״</span>`:''}</span></button>`).join('')}</div></div>`;
+}
+function leadsDueBlock(){
+  const L=leadsDue();if(!L.length)return '';
+  return `<button class="banner" style="width:100%;text-align:start;cursor:pointer" data-act="goLeads">${I.users}<div class="grow small"><b>${L.length===1?'מתעניין אחד מחכה':L.length+' מתעניינים מחכים'} לטלפון ממך</b> · ${L.slice(0,4).map(l=>esc(l.name)).join(', ')}</div></button>`;
+}
 function savePrices(P){const prices={plan:+P.plan||0,online:+P.online||0,fmt:P.fmt};DB.coach.settings=Object.assign({},DB.coach.settings||{},{prices});api.set('coach','settings',{prices});render()}
 function savePC(t,o){DB.coach[t.id]=deepMerge(DB.coach[t.id]||{},clone(o));api.set('coach',t.id,o);render()}
 const copyPlan=plan=>(plan||[]).map(d=>({id:uid(),title:d.title,ex:(d.ex||[]).map(e=>Object.assign(clone(e),{id:uid()}))}));
@@ -1607,7 +1982,8 @@ function trainerPlans(){
   <p class="muted small" style="margin-top:8px">ללקוחות שקונים רק תוכנית אימונים. הם לא נכנסים ללו״ז ולא צריכים את האפליקציה: בונים תוכנית ושולחים להם PDF.</p>
   <div class="stack" style="margin-top:12px">${ps.length?ps.map(t=>{const n=t.plan.reduce((a,d)=>a+d.ex.length,0);return `<button class="item tap" data-act="openP" data-id="${t.id}">${avatar(t)}<span class="grow" style="min-width:0"><b style="display:block">${esc(t.name)}</b><span class="small muted num">${t.plan.length} ימים · ${n} תרגילים${t.createdAt?' · '+fmtShort(t.createdAt):''}</span></span>${t.price?`<span class="chip ${t.paid?'good':'bad'} num">₪${t.price}${t.paid?'':' · לא שולם'}</span>`:''}${mini(I.next,18)}</button>`}).join(''):`<div class="empty"><b>עוד אין תוכניות</b>לחצו על ״תוכנית חדשה״, בנו את התוכנית ושלחו אותה כ-PDF.</div>`}</div>
   ${tplBlock()}
-  ${libBlock()}`;
+  ${libBlock()}
+  ${mealsBlock()}`;
 }
 function planClientView(t){
   const n=t.plan.reduce((a,d)=>a+d.ex.length,0);
@@ -1664,12 +2040,12 @@ function vidsCoachBlock(t){
 }
 function trainerOnline(){
   const os=tList().filter(t=>billOf(t)==='online'), cur=ymOf(today());
-  const pend=os.flatMap(t=>t.vids.filter(v=>!t.fb[v.id]).map(v=>({t,v}))).sort((a,b)=>a.v.at-b.v.at);
+  const pend=tList().flatMap(t=>t.vids.filter(v=>!t.fb[v.id]).map(v=>({t,v}))).sort((a,b)=>a.v.at-b.v.at);
   return `<h1 class="h-display" style="margin-top:6px">אונליין</h1>
   <p class="muted small" style="margin-top:8px">מתאמנים שמתאמנים לבד לפי התוכנית, שולחים סרטון של התרגילים ומקבלים ממך ציון והערות לשיפור.</p>
   ${cleanupBanner()}
   <div class="stats" style="margin-top:12px"><div class="stat"><b class="num">${os.length}</b><span>מתאמני אונליין</span></div><div class="stat"><b class="num" style="color:${pend.length?'var(--accent2)':'var(--fg)'}">${pend.length}</b><span>מחכים לציון</span></div><div class="stat"><b class="num" style="color:${os.some(t=>subDue(t).includes(cur))?'var(--bad)':'var(--fg)'}">${os.filter(t=>subDue(t).includes(cur)).length}</b><span>לא שילמו החודש</span></div></div>
-  ${ckCoachBlock()}
+  ${ckCoachBlock(true)}
   <div class="h-sec"><span>סרטונים שמחכים לציון</span></div>
   <div class="stack">${pend.length?pend.map(({t,v})=>`<div class="sess"><div class="row">${avatar(t,40)}<div class="grow" style="min-width:0"><b>${esc(t.name)}</b><div class="small muted">${esc(v.ex)} · ${fmtShort(v.d)}</div>${v.note?`<div class="small">״${esc(v.note)}״</div>`:''}</div><button class="btn btn-primary btn-sm" data-act="vidReview" data-id="${t.id}|${v.id}">${mini(I.play,14)} צפייה וציון</button></div></div>`).join(''):'<div class="empty">אין סרטונים חדשים לבדיקה.</div>'}</div>
   <div class="h-sec"><span>מתאמני אונליין · ${os.length}</span></div>
@@ -1681,15 +2057,25 @@ function traineeVids(t){
   <div class="card hero" style="margin-top:14px"><div class="small">צלמו סט אחד של תרגיל מהתוכנית ושלחו ליקיר. הוא יחזיר ציון והערות לשיפור.</div><button class="btn btn-primary btn-block" style="margin-top:12px" data-act="vidUp">${mini(I.vid,18)} סרטון חדש ליקיר</button></div>
   <div class="h-sec"><span>נשלחו · ${all.length}</span></div>
   <div class="stack">${vs.length?vs.map(v=>{const f=t.fb[v.id];return `<div class="card"><div class="row"><div class="grow" style="min-width:0"><b>${esc(v.ex)}</b><div class="small muted">${fmt(v.d)}</div></div>${f?`<span class="chip good num">${f.score?f.score+'/10':'נבדק'}</span>`:'<span class="chip warn">ממתין לציון</span>'}<button class="icon-btn sm vid" data-act="vidPlay" data-id="${v.id}" aria-label="צפייה בסרטון">${I.play}</button>${f?'':`<button class="icon-btn sm" data-act="vidDel" data-id="${v.id}" aria-label="מחיקת הסרטון">${I.trash}</button>`}</div>${v.note?`<div class="small muted" style="margin-top:6px">״${esc(v.note)}״</div>`:''}${f?`<div style="margin-top:10px">${fbHTML(f)}</div>`:''}</div>`}).join(''):'<div class="empty"><b>עוד לא נשלחו סרטונים</b>אפשר גם ללחוץ על המצלמה ליד כל תרגיל במסך האימון.</div>'}</div>${hiddenVidsNote(all.filter(v=>isOldVid(t,v)).length)}
-  ${ckTraineeBlock(t)}`;
+  ${ideasTraineeBlock(t)}`;
 }
-function uploadVideo(file,onProg){
+function uploadVideo(file,onProg,kind='video'){
   const c=PUB().cld;
-  return new Promise((res,rej)=>{const x=new XMLHttpRequest();x.open('POST','https://api.cloudinary.com/v1_1/'+encodeURIComponent(c.cloud)+'/video/upload');
+  return new Promise((res,rej)=>{const x=new XMLHttpRequest();x.open('POST','https://api.cloudinary.com/v1_1/'+encodeURIComponent(c.cloud)+'/'+kind+'/upload');
     x.upload.onprogress=e=>{if(e.lengthComputable)onProg(e.loaded/e.total)};
-    x.onload=()=>{try{const r=JSON.parse(x.responseText);r.secure_url?res(r.secure_url):rej(new Error((r.error&&r.error.message)||'upload'))}catch(e){rej(e)}};
+    x.onload=()=>{try{const r=JSON.parse(x.responseText);r.secure_url?res(r.secure_url):rej(new Error((r.error&&r.error.message)||'upload'))}catch(e){rej(new Error('HTTP '+x.status))}};
     x.onerror=()=>rej(new Error('net'));
     const f=new FormData();f.append('file',file);f.append('upload_preset',c.preset);f.append('folder','yakirfit/'+(user?user.uid:'x'));x.send(f)});
+}
+/* הסבר ברור למה העלאה ל-Cloudinary נכשלה */
+function upErr(e){
+  const m=String((e&&e.message)||'');
+  if(m==='net')return 'אין חיבור יציב לאינטרנט. נסו שוב עם וויי-פיי';
+  if(/preset/i.test(m))return 'הגדרת Cloudinary לא נכונה: ה-Upload preset חייב להיות במצב Unsigned והשם זהה לזה שבהגדרות ('+m.slice(0,70)+')';
+  if(/cloud.?name|Invalid.*cloud|Unknown.*(cloud|API key)/i.test(m)||/^HTTP 40[14]/.test(m))return 'ה-Cloud name שגוי או לא קיים ב-Cloudinary';
+  if(/size|large|limit/i.test(m))return 'הקובץ גדול מדי או שהגעתם למכסה של Cloudinary: '+m.slice(0,70);
+  if(/format|unsupported|invalid.*file|resource/i.test(m))return 'פורמט הקובץ לא נתמך: '+m.slice(0,70);
+  return 'ההעלאה נכשלה: '+m.slice(0,100);
 }
 function vidSheet(t,ex){
   const cld=cldOn(), exs=[...new Set(t.plan.flatMap(d=>d.ex.map(e=>e.name)))];
@@ -1710,7 +2096,7 @@ function vidSheet(t,ex){
     const btn=$('#sheetForm button[type=submit]'),bar=$('#v-prog');btn.disabled=true;btn.textContent='מעלה…';bar.hidden=false;
     uploadVideo(file,f=>{const i=bar.querySelector('i');if(i)i.style.width=Math.round(f*100)+'%';btn.textContent='מעלה… '+Math.round(f*100)+'%'})
       .then(url=>{closeSheet();add(url,'cld')})
-      .catch(e=>{console.error(e);btn.disabled=false;btn.textContent='שליחה ליקיר';bar.hidden=true;toast('ההעלאה נכשלה. בדקו חיבור ונסו שוב')});
+      .catch(e=>{console.error(e);btn.disabled=false;btn.textContent='שליחה ליקיר';bar.hidden=true;toast(upErr(e),'err')});
     return false;
   },'שליחה ליקיר');
 }
@@ -1767,6 +2153,7 @@ function awView(t){
 /* 1. המלצה להעלאת משקל: כל הסטים הושלמו בחזרות היעד (בלי כשל) → עולים 1 / 2.5 / 5 ק״ג */
 const LOWER=['quads','glutes','hams','calves','adductors','glutemed'];
 function suggest(t,name){
+  if(manualDL(t))return null;
   const pe=planEx(t,name),nums=pe?(String(pe.reps||'').match(/\d+/g)||[]).map(Number):[],top=nums.length?Math.max(...nums):0;if(!top)return null;
   const w=t.wos.slice().reverse().find(x=>x.ex.some(e=>e.name===name&&e.sets.some(y=>!y.warm)));if(!w)return null;
   const sets=w.ex.find(e=>e.name===name).sets.filter(y=>!y.warm),need=+pe.sets||sets.length,kg=Math.max(0,...sets.map(y=>+y.kg||0));
@@ -1788,9 +2175,10 @@ function awEx(t,e,ei){
   const pe=planEx(t,e.name),pv=prevSets(t,e.name),my=t.exNotes[e.name],sg=suggest(t,e.name),pr=t.live.ex[ei-1];let wi=0;
   return `<div class="aw-ex ${e.ss&&pr?'ss':''}">
     ${e.ss&&pr?`<div class="ss-tag">${mini(I.swap,13)} סופר-סט עם ${esc(pr.name)} · בלי מנוחה ביניהם</div>`:''}
-    <div class="row"><span class="ex-n num">${ei+1}</span><b class="grow aw-name">${esc(e.name)}</b>${pe&&pe.video&&/^https?:\/\//i.test(pe.video)?`<a class="icon-btn sm vid" data-act="video" data-v="${esc(pe.video)}" data-n="${esc(e.name)}" href="${esc(pe.video)}" target="_blank" rel="noopener" aria-label="סרטון הדגמה">${I.play}</a>`:''}<button class="icon-btn sm" data-act="awExNote" data-v="${ei}" aria-label="הערה לתרגיל ${esc(e.name)}">${I.note}</button><button class="icon-btn sm" data-act="awExMenu" data-v="${ei}" aria-label="אפשרויות לתרגיל: חימום, סט, הסרה">${I.dots}</button></div>
+    <div class="row"><span class="ex-n num">${ei+1}</span><span class="aw-mini" aria-hidden="true">${bodyMap(bodyMus(exMus(t,e.name)),false,true)}</span><button type="button" class="grow aw-name ex-open" data-act="exOpen" data-v="${esc(e.name)}">${esc(e.name)}</button>${pe&&pe.video&&/^https?:\/\//i.test(pe.video)?`<a class="icon-btn sm vid" data-act="video" data-v="${esc(pe.video)}" data-n="${esc(e.name)}" href="${esc(pe.video)}" target="_blank" rel="noopener" aria-label="סרטון הדגמה">${I.play}</a>`:''}${isCoach?'':`<button class="icon-btn sm" data-act="vidUp" data-v="${esc(e.name)}" aria-label="צילום סרטון טכניקה ליקיר: ${esc(e.name)}">${I.cam}</button>`}<button class="icon-btn sm" data-act="awExNote" data-v="${ei}" aria-label="הערה לתרגיל ${esc(e.name)}">${I.note}</button><button class="icon-btn sm" data-act="awExMenu" data-v="${ei}" aria-label="אפשרויות לתרגיל: חימום, סט, הסרה">${I.dots}</button></div>
     ${pe&&pe.note?`<div class="aw-note coach"><b>יקיר:</b> ${esc(pe.note)}</div>`:''}${my?`<div class="aw-note"><b>${isCoach?esc(firstName(t))+' (קבוע)':'ההערה הקבועה שלי'}:</b> ${esc(my)}</div>`:''}${notesHTML(t,e)}
     ${sg&&e.sets.some(x=>!x.done&&!x.warm&&+x.kg<sg.kg)?`<div class="aw-sug"><span class="grow">💡 בפעם הקודמת השלמת את כל הסטים ב-${kgf(sg.from)} ק״ג. הגיע הזמן ל-<b>${kgf(sg.kg)} ק״ג</b></span><button class="btn btn-primary btn-sm" data-act="awSug" data-v="${ei}">החלה</button></div>`:''}
+    ${prHint(t,e.name)}
     <div class="aw-grid aw-head"><span>סט</span><span>קודם</span><span>ק״ג</span><span>חזרות</span><span>${mini(I.check,14)}</span></div>
     ${e.sets.map((x,si)=>{const n=x.warm?'ח':String(++wi),pp=x.warm?null:pv[wi-1];return `<div class="aw-grid aw-set ${x.done?'done':''} ${x.warm?'warm':''}">
       <button class="aw-sn num" data-act="awSet" data-id="${ei}|${si}" aria-label="${x.warm?'סט חימום':'סט '+n}: הערה, כשל ורמת מאמץ">${n}${x.note||x.cnote?'<i></i>':''}</button>
@@ -1798,7 +2186,7 @@ function awEx(t,e,ei){
       <input class="num" type="number" inputmode="decimal" step="0.25" min="0" value="${x.kg??''}" placeholder="${pp?pp.kg:'0'}" data-act="awIn" data-id="${ei}|${si}|kg" aria-label="ק״ג ב${x.warm?'חימום':'סט '+n}">
       <input class="num" type="number" inputmode="numeric" min="0" value="${x.reps??''}" placeholder="${pp?pp.reps:''}" data-act="awIn" data-id="${ei}|${si}|reps" aria-label="חזרות ב${x.warm?'חימום':'סט '+n}">
       <button class="aw-chk" data-act="awDone" data-id="${ei}|${si}" aria-pressed="${!!x.done}" aria-label="סיימתי את ${x.warm?'סט החימום':'סט '+n}">${I.check}</button>
-    </div>${x.note||x.cnote||x.fail||x.rpe?`<div class="aw-setnote"><div class="row" style="gap:6px">${x.fail?'<span class="chip bad">כשל</span>':''}${x.rpe?`<span class="chip">RPE ${x.rpe}</span>`:''}</div>${notesHTML(t,x)}</div>`:''}`}).join('')}
+    </div>${x.note||x.cnote||x.fail||x.rpe||(x.done&&x.pr)?`<div class="aw-setnote"><div class="row" style="gap:6px">${x.done&&x.pr?`<span class="chip warn">${mini(I.medal,12)} ${x.pr==='reps'?'שיא חזרות':'שיא משקל'}</span>`:''}${x.fail?'<span class="chip bad">כשל</span>':''}${x.rpe?`<span class="chip">RPE ${x.rpe}</span>`:''}</div>${notesHTML(t,x)}</div>`:''}`}).join('')}
     ${ei===0?'<div class="aw-hint">לחיצה על מספר הסט: הערה, כשל ורמת מאמץ (RPE)</div>':''}
     <button class="btn btn-ghost btn-sm btn-block" style="margin-top:8px" data-act="awAddSet" data-v="${ei}">${mini(I.plus,14)} הוספת סט</button>
   </div>`;
@@ -1840,12 +2228,14 @@ const svgImg=svg=>new Promise(r=>{const im=new Image();im.onload=()=>r(im);im.on
 async function buildShareCards(t,sd){
   const key=sd.key+'|'+sd.vol+'|'+sd.n+'|'+sd.sets+'|'+sd.mus.map(x=>x.join(':')).join(',');if(shareCache[key])return shareCache[key];
   try{await Promise.all(['800 40px Rubik','700 40px Rubik','600 40px Rubik','500 40px Rubik','400 40px Heebo'].map(f=>document.fonts.load(f)))}catch(e){}
-  const [logo,body]=await Promise.all([loadImg('logo-dark.png'),svgImg(bodyMap(Object.fromEntries(sd.mus),true))]);
-  const W=1080,H=1920,A='#ff6b2c',INK='#121212',FG='#f5f5f4',MU='#9a9aa0',F=(w,px)=>`${w} ${px}px Rubik,Heebo,Arial,sans-serif`;
+  let [logo,body]=await Promise.all([loadImg('logo-dark.png'),svgImg(bodyMap(Object.fromEntries(sd.mus),true))]);
+  /* כשהקובץ נפתח ישירות מהמחשב (file://) הלוגו "מזהם" את הקנבס ואי אפשר לייצא תמונה. באתר האמיתי זה לא קורה */
+  try{const pc=document.createElement('canvas');pc.width=pc.height=1;const pg=pc.getContext('2d');pg.drawImage(logo,0,0,1,1);pg.getImageData(0,0,1,1)}catch(e){logo=null}
+  const W=1080,H=1920,A='#ee6c33',INK='#121212',FG='#f5f5f4',MU='#9a9aa0',F=(w,px)=>`${w} ${px}px Rubik,Heebo,Arial,sans-serif`;
   const rr=(g,x,y,w,h,r)=>{g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath()};
   const mk=draw=>{const c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');
     g.fillStyle='#0a0a0b';g.fillRect(0,0,W,H);
-    const gr=g.createRadialGradient(W/2,620,0,W/2,620,980);gr.addColorStop(0,'rgba(255,107,44,.26)');gr.addColorStop(1,'rgba(255,107,44,0)');g.fillStyle=gr;g.fillRect(0,0,W,H);
+    const gr=g.createRadialGradient(W/2,620,0,W/2,620,980);gr.addColorStop(0,'rgba(238,108,51,.26)');gr.addColorStop(1,'rgba(238,108,51,0)');g.fillStyle=gr;g.fillRect(0,0,W,H);
     const T=(s,x,y,f,col)=>{g.font=f;g.fillStyle=col;g.textAlign='center';g.direction='rtl';g.fillText(s,x,y)};
     T(sd.who,W/2,150,F(600,42),FG);T(fmt(sd.d),W/2,206,F(400,34),MU);
     draw(g,T);
@@ -1894,7 +2284,7 @@ function renderSummary(t){
   $('#top').hidden=true;$('#tabs').innerHTML='';$('#app').innerHTML=summaryView(t,sd);sumState={t:t.id,sd,cards:null};
   const sc=$('#sumCards');sc.addEventListener('scroll',()=>{const i=sumIdx();document.querySelectorAll('#sumDots i').forEach((d,k)=>d.classList.toggle('on',k===i))},{passive:true});
   buildShareCards(t,sd).then(r=>{if(!sumState||sumState.sd!==sd)return;sumState.cards=r;const box=$('#sumCards');if(!box)return;
-    [...box.children].forEach((c,i)=>{c.innerHTML=`<img src="${r.imgs[i]}" alt="כרטיס סיכום ${i+1} מתוך 3">`})}).catch(e=>console.error(e));
+    [...box.children].forEach((c,i)=>{c.innerHTML=`<img src="${r.imgs[i]}" alt="כרטיס סיכום ${i+1} מתוך 3">`})}).catch(e=>{console.error(e);document.querySelectorAll('#sumCards .sum-ph').forEach(p=>{p.textContent='לא הצלחנו להכין את התמונה. אפשר להעתיק טקסט.'})});
 }
 function renderLive(t){$('#top').hidden=true;$('#tabs').innerHTML='';$('#app').innerHTML=awView(t)}
 function saveFile(f){const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500)}
@@ -1919,28 +2309,555 @@ function tplBlock(){
    5. WEEKLY CHECK-IN — מתאמני אונליין: members.checkins, תגובת יקיר ב-coach.ckfb
    ========================================================= */
 const ckWk=()=>weekStart(today());
-const ckDue=t=>billOf(t)==='online'&&!t.checkins.some(c=>c.wk===ckWk());
+const ckDue=t=>(billOf(t)==='online'||new Date().getDay()>=4)&&!t.checkins.some(c=>c.wk===ckWk());
 function ckHTML(t,c,reply){
   const f=t.ckfb[c.wk];
   return `<div class="card ck"><div class="row"><b class="grow">שבוע ${fmtShort(c.wk)}</b><span class="small muted">נשלח ${fmtShort(c.d)}</span></div>
-    <div class="ck-rates">${[['sleep','שינה'],['energy','אנרגיה'],['food','תזונה']].map(([k,l])=>`<div class="ck-r"><span>${l}</span><b class="num">${c[k]||'—'}<i>/5</i></b></div>`).join('')}${c.kg?`<div class="ck-r"><span>משקל</span><b class="num">${c.kg}</b></div>`:''}</div>
+    <div class="ck-rates">${[['week','השבוע'],['fatigue','עייפות'],['goals','יעדים'],['sleep','שינה'],['food','תזונה'],['energy','אנרגיה']].filter(([k])=>c[k]).map(([k,l])=>`<div class="ck-r"><span>${l}</span><b class="num">${c[k]}<i>/5</i></b></div>`).join('')}${c.done!=null?`<div class="ck-r"><span>אימונים</span><b class="num">${c.done}</b></div>`:''}${c.kg?`<div class="ck-r"><span>משקל</span><b class="num">${c.kg}</b></div>`:''}</div>
+    ${reply?(()=>{const e=(+c.fatigue>=4||(+c.goals&&+c.goals<=2))?['bad','שווה להקל על העומס']:(+c.week>=4&&+c.fatigue&&+c.fatigue<=2&&+c.goals>=4)?['good','אפשר להעלות עומס']:null;return e?`<div style="margin-top:8px"><span class="chip ${e[0]}">${e[1]}</span></div>`:''})():''}
     ${c.note?`<div class="small" style="margin-top:10px">״${esc(c.note)}״</div>`:''}
     ${f?`<div class="aw-note coach" style="margin-top:10px"><b>יקיר:</b> ${esc(f.text)}</div>`:''}
     ${reply?`<button class="btn ${f?'btn-ghost':'btn-primary'} btn-sm" style="margin-top:10px" data-act="ckReply" data-id="${t.id}|${c.wk}">${f?'עריכת התגובה':'תגובה'}</button>`:''}</div>`;
 }
 function ckSheet(t){
   const wk=ckWk(),c=t.checkins.find(x=>x.wk===wk)||{};
-  const rate=(k,l)=>`<div class="field"><label>${l}</label><div class="score-pick">${[1,2,3,4,5].map(v=>`<label class="sc"><input type="radio" name="ck-${k}" value="${v}" ${+c[k]===v?'checked':''}><span class="num">${v}</span></label>`).join('')}</div></div>`;
-  sheet('צ׳ק-אין שבועי',`<p class="muted small" style="margin-top:0">דקה אחת, ויקיר יודע איך עבר עליך השבוע. 1 = גרוע · 5 = מצוין</p>${rate('sleep','שינה')}${rate('energy','אנרגיה')}${rate('food','תזונה')}${fld('ck-kg','משקל (ק״ג, לא חובה)','type="number" step="0.1" min="0" inputmode="decimal"',c.kg||'')}<div class="field"><label for="ck-note">איך היה השבוע?</label><textarea id="ck-note" name="ck-note" maxlength="500" placeholder="אימונים, קשיים, הצלחות…">${esc(c.note||'')}</textarea></div>`,fd=>{
-    const me=T(t.id),e={wk,d:today(),sleep:+fd['ck-sleep']||0,energy:+fd['ck-energy']||0,food:+fd['ck-food']||0,kg:+fd['ck-kg']||0,note:(fd['ck-note']||'').trim()};
-    if(!e.sleep&&!e.energy&&!e.food&&!e.note){toast('מלאו לפחות דירוג אחד');return false}
+  const rate=(k,l,h)=>`<div class="field"><label>${l}${h?` <span class="muted" style="font-weight:400">· ${h}</span>`:''}</label><div class="score-pick">${[1,2,3,4,5].map(v=>`<label class="sc"><input type="radio" name="ck-${k}" value="${v}" ${+c[k]===v?'checked':''}><span class="num">${v}</span></label>`).join('')}</div></div>`;
+  sheet('צ׳ק-אין שבועי',`<p class="muted small" style="margin-top:0">דקה אחת, ויקיר מדייק לך את התוכנית לפי התשובות. 1 = גרוע · 5 = מצוין</p>${rate('week','איך עבר השבוע?')}${rate('fatigue','רמת עייפות','1 = רענן, 5 = מותש')}${rate('goals','עמידה ביעדים','אימונים, תזונה, מים')}${rate('sleep','שינה')}${rate('food','תזונה')}${fld('ck-kg','משקל (ק״ג, לא חובה)','type="number" step="0.1" min="0" inputmode="decimal"',c.kg||'')}<div class="field"><label for="ck-note">רוצה להוסיף משהו? (לא חובה)</label><textarea id="ck-note" name="ck-note" maxlength="500" placeholder="קשיים, הצלחות, כאבים, מה לשנות בתוכנית…">${esc(c.note||'')}</textarea></div>`,fd=>{
+    const me=T(t.id),e={wk,d:today(),week:+fd['ck-week']||0,fatigue:+fd['ck-fatigue']||0,goals:+fd['ck-goals']||0,sleep:+fd['ck-sleep']||0,food:+fd['ck-food']||0,done:wkStats(me).days,kg:+fd['ck-kg']||0,note:(fd['ck-note']||'').trim()};
+    if(!e.week&&!e.fatigue&&!e.goals&&!e.sleep&&!e.food&&!e.note){toast('מלאו לפחות דירוג אחד');return false}
     me.checkins=me.checkins.filter(x=>x.wk!==wk).concat([e]).slice(-30);const keys=['checkins'];
     if(e.kg){const old=me.body.find(x=>x.d===e.d)||{};me.body=me.body.filter(x=>x.d!==e.d).concat([Object.assign({},old,{d:e.d,kg:e.kg})]);keys.push('body')}
     save(me,...keys);toast('הצ׳ק-אין נשלח ליקיר');
   },'שליחה ליקיר');
 }
-function ckCoachBlock(){
-  const os=tList().filter(t=>billOf(t)==='online'),wk=ckWk(),got=os.filter(t=>t.checkins.some(c=>c.wk===wk)),miss=os.filter(t=>!t.checkins.some(c=>c.wk===wk));
+/* ---------- רעיונות לתרגילים: members.ideas [{id,url,note,d,at,st:'new'|'added'|'no',day,reply}] ---------- */
+const ideaSrc=u=>/instagram\.com|instagr\.am/i.test(u)?'אינסטגרם':/tiktok\.com/i.test(u)?'טיקטוק':/youtu/i.test(u)?'יוטיוב':'קישור';
+const ideaChip=i=>i.st==='added'?`<span class="chip good">נוסף לתוכנית${i.day?' · '+esc(i.day):''}</span>`:i.st==='no'?'<span class="chip">לא מתאים כרגע</span>':'<span class="chip warn">ממתין ליקיר</span>';
+function ideasTraineeBlock(t){
+  const L=t.ideas.slice().sort((a,b)=>b.at-a.at);
+  return `<div class="h-sec"><span>תרגילים שראיתי · ${L.length}</span><button class="btn btn-ghost btn-sm" data-act="ideaNew">+ קישור</button></div>
+  <p class="small muted" style="margin:-4px 0 10px">ראיתם תרגיל באינסטגרם או בטיקטוק ורוצים לעשות דומה? שלחו ליקיר את הקישור והוא יוסיף לתוכנית אם זה מתאים.</p>
+  <div class="stack">${L.length?L.map(i=>`<div class="card"><div class="row"><span class="chip">${ideaSrc(i.url)}</span><span class="grow small muted">${fmtShort(i.d)}</span>${ideaChip(i)}<a class="icon-btn sm vid" href="${esc(i.url)}" target="_blank" rel="noopener" aria-label="פתיחת הקישור">${I.play}</a>${i.st==='new'?`<button class="icon-btn sm" data-act="ideaDel" data-id="${i.id}" aria-label="מחיקה">${I.trash}</button>`:''}</div>${i.note?`<div class="small" style="margin-top:6px">״${esc(i.note)}״</div>`:''}${i.reply?`<div class="aw-note coach" style="margin-top:8px"><b>יקיר:</b> ${esc(i.reply)}</div>`:''}</div>`).join(''):'<div class="empty"><b>עוד לא שלחתם קישור</b>נתקלתם בסרטון תרגיל שמצא חן בעיניכם? הדביקו כאן את הקישור.</div>'}</div>`;
+}
+function ideaSheet(t){
+  sheet('תרגיל שראיתי',`<p class="small muted" style="margin-top:0">הדביקו קישור לסרטון מאינסטגרם, מטיקטוק או מיוטיוב. יקיר יראה אותו ויחליט אם להוסיף לתוכנית.</p>${fld('id-url','קישור','type="url" dir="ltr" inputmode="url" required placeholder="https://"')}<div class="field"><label for="id-note">מה אהבת בתרגיל? (לא חובה)</label><textarea id="id-note" name="id-note" maxlength="300" placeholder="למשל: רוצה לחזק את הישבן, או: מתאים לי בבית"></textarea></div>`,fd=>{
+    let u=(fd['id-url']||'').trim();if(!u)return false;if(!/^https?:\/\//i.test(u))u='https://'+u;try{new URL(u)}catch(x){toast('הקישור לא תקין');return false}
+    const me=T(t.id);me.ideas=me.ideas.concat([{id:uid(),url:u,note:(fd['id-note']||'').trim(),d:today(),at:Date.now(),st:'new'}]).slice(-40);save(me,'ideas');toast('נשלח ליקיר 💪');
+  },'שליחה ליקיר');
+}
+const ideaRow=(t,i,who)=>`<div class="card"><div class="row">${who?avatar(t,32):''}<div class="grow" style="min-width:0">${who?`<b>${esc(cleanName(t.name))}</b>`:''}<div class="small muted">${ideaSrc(i.url)} · ${fmtShort(i.d)}</div></div><a class="icon-btn sm vid" href="${esc(i.url)}" target="_blank" rel="noopener" aria-label="פתיחת הקישור">${I.play}</a></div>${i.note?`<div class="small" style="margin-top:6px">״${esc(i.note)}״</div>`:''}<div class="row" style="gap:8px;margin-top:10px"><button class="btn btn-primary btn-sm" data-act="ideaAdd" data-id="${t.id}|${i.id}">${mini(I.plus,14)} הוספה לתוכנית</button><button class="btn btn-ghost btn-sm" data-act="ideaNo" data-id="${t.id}|${i.id}">לא מתאים</button></div></div>`;
+function ideasCoachBlock(t){
+  const L=t.ideas.filter(i=>i.st==='new');if(!L.length)return '';
+  return `<div class="h-sec"><span>תרגילים שהמתאמן ראה · ${L.length}</span></div><div class="stack">${L.map(i=>ideaRow(t,i,false)).join('')}</div>`;
+}
+const pendingIdeas=()=>tList().flatMap(t=>t.ideas.filter(i=>i.st==='new').map(i=>({t,i})));
+/* =========================================================
+   התאוששות: סשנים מודרכים קצרים (מתיחות, ניידות, נשימות, לפני שינה) לימים רגועים.
+   התוכן בקוד (REC). members.rec [{d,id,sec}] נרשם רק כשהסשן הסתיים.
+   ========================================================= */
+const REC_CATS=[['stretch','מתיחות','🤸'],['mob','ניידות','🔄'],['breath','נשימות','🌬️'],['sleep','לפני שינה','🌙']];
+const RS=(n,sec,txt,mus)=>({n,sec,txt,mus:mus||[]});
+const BR=(a,b,c,d)=>[['שאיפה',a,'in'],...(b?[['החזקה',b,'hold']]:[]),['נשיפה',c,'out'],...(d?[['החזקה',d,'hold']]:[])];
+const REC=[
+  {id:'st-full',cat:'stretch',title:'מתיחת גוף מלא',sub:'מכל הגוף, אחרי אימון או סתם יום עמוס',steps:[
+    RS('נשימה ורגיעה',30,'עומדים זקוף, שלוש נשימות עמוקות והכתפיים רפויות.'),
+    RS('צוואר',40,'מטים אוזן אל הכתף, יד על הראש בעדינות. 20 שניות לכל צד.',['traps']),
+    RS('כתפיים',40,'מושכים זרוע אחת לרוחב החזה והיד השנייה לוחצת קלות. 20 שניות לכל צד.',['shoulders']),
+    RS('חזה בפינת קיר',45,'אמה על הקיר, מסתובבים בעדינות הצידה. 20 שניות לכל צד.',['chest']),
+    RS('תנוחת ילד',60,'ברכיים על הרצפה, יושבים לאחור והידיים רחוקות קדימה. נושמים אל הגב.',['lats','lowback']),
+    RS('ירך קדמית',60,'עומדים על רגל אחת ומושכים עקב אל הישבן. 30 שניות לכל צד.',['quads']),
+    RS('ירך אחורית',60,'רגל על מדרגה או כיסא, גב ישר, רוכנים קדימה מהמותן. 30 שניות לכל צד.',['hams']),
+    RS('ישבן',60,'שוכבים על הגב, קרסול על הברך השנייה ומקרבים את הירך אל החזה. 30 שניות לכל צד.',['glutes','glutemed']),
+    RS('סיום',30,'שוכבים על הגב, שתי נשימות ארוכות. כל הכבוד.')]},
+  {id:'st-legs',cat:'stretch',title:'מתיחות רגליים',sub:'אחרי יום רגליים או הרבה הליכה',steps:[
+    RS('ירך קדמית בנעילה',60,'צעד גדול קדימה, ברך אחורית על הרצפה, אגן קדימה. 30 שניות לכל צד.',['quads']),
+    RS('ירך אחורית',60,'ישיבה עם רגל ישרה, רוכנים אל כף הרגל בגב ישר. 30 שניות לכל צד.',['hams']),
+    RS('תאומים',50,'כף יד על הקיר, רגל אחורית ישרה והעקב על הרצפה. 25 שניות לכל צד.',['calves']),
+    RS('מפשעות בפרפר',60,'ישיבה עם כפות רגליים צמודות, ברכיים נופלות הצידה, גב ישר.',['adductors']),
+    RS('ישבן בישיבה',60,'ישיבה, קרסול על הברך השנייה ורוכנים קדימה. 30 שניות לכל צד.',['glutes','glutemed']),
+    RS('רגליים על הקיר',60,'שוכבים על הגב עם הרגליים מורמות על הקיר. נושמים לאט.',['hams','calves'])]},
+  {id:'st-upper',cat:'stretch',title:'מתיחות פלג גוף עליון',sub:'כתפיים, חזה וגב אחרי ישיבה או אימון',steps:[
+    RS('צוואר',40,'מטים אוזן אל הכתף. 20 שניות לכל צד.',['traps']),
+    RS('כתף',40,'מושכים זרוע לרוחב החזה. 20 שניות לכל צד.',['shoulders']),
+    RS('חזה בדלת',50,'אמות על משקוף הדלת וצועדים קדימה עד שמרגישים את החזה נפתח.',['chest']),
+    RS('יד אחורית',40,'מרימים מרפק מעל הראש ולוחצים בעדינות. 20 שניות לכל צד.',['triceps']),
+    RS('אמות',40,'זרוע ישרה, כף יד כלפי מעלה ואז כלפי מטה, מושכים באצבעות.',['forearms']),
+    RS('חתול-פרה',50,'על ארבע, מעגלים את הגב למעלה ואז מורידים בטן. לאט עם הנשימה.',['lats','traps']),
+    RS('פתיחת חזה בשכיבה',40,'שוכבים על הגב, זרועות פתוחות לצדדים. נושמים עמוק.',['chest'])]},
+  {id:'mob-am',cat:'mob',title:'ניידות בוקר',sub:'מעירים את הגוף לפני היום',steps:[
+    RS('עיגולי צוואר',30,'עיגולים איטיים וקטנים, 15 שניות לכל כיוון.',['traps']),
+    RS('עיגולי כתפיים',30,'מעגלים כתפיים אחורה ואז קדימה, תנועה גדולה ורפויה.',['shoulders']),
+    RS('חתול-פרה',60,'על ארבע, מעגלים ומקערים את הגב לסירוגין עם הנשימה.',['lowback','abs']),
+    RS('סיבוב בית חזה',60,'על ארבע, יד מאחורי הראש ופותחים מרפק לתקרה. 30 שניות לכל צד.',['traps','lats']),
+    RS('עיגולי אגן',40,'עומדים, ידיים על המותניים ומעגלים את האגן. 20 שניות לכל כיוון.',['glutes']),
+    RS('סקוואט עמוק',60,'רגליים ברוחב כתפיים, יורדים עמוק ונשארים, מרפקים דוחפים ברכיים החוצה.',['quads','glutes','adductors']),
+    RS('המתיחה הגדולה בעולם',60,'צעד קדימה לנעילה, יד פנימית לרצפה וסיבוב החזה לתקרה. 30 שניות לכל צד.',['hams','glutes'])]},
+  {id:'mob-hip',cat:'mob',title:'ניידות ירכיים וכתפיים',sub:'לשחרר אזורים שנתקעים בדרך כלל',steps:[
+    RS('90/90 בישיבה',60,'שתי ברכיים בזווית של 90 מעלות ועוברים מצד לצד בלי ידיים.',['glutemed','glutes']),
+    RS('עיגולי ירך על ארבע',60,'על ארבע, מרימים ברך הצידה ומעגלים בתנועה גדולה. 30 שניות לכל צד.',['glutes','glutemed']),
+    RS('התכופפות עמוקה',60,'שוכבים בתחתית סקוואט, מרפקים בין הברכיים וגב ישר.',['adductors','quads']),
+    RS('כתף על קיר',50,'כפות ידיים על הקיר, יורדים עם החזה אל הרצפה ומשחררים את הכתפיים.',['shoulders','lats']),
+    RS('מגבת מאחורי הגב',60,'מחזיקים מגבת בשתי ידיים ומעבירים אותה מלפנים לאחור וחזרה, ידיים ישרות.',['shoulders','chest']),
+    RS('נשימה לסיום',30,'עומדים, ידיים רפויות, שלוש נשימות עמוקות.')]},
+  {id:'br-box',cat:'breath',title:'נשימת קופסה 4-4-4-4',sub:'לריכוז ולהורדת לחץ',breath:{p:BR(4,4,4,4),rounds:11}},
+  {id:'br-478',cat:'breath',title:'נשימה 4-7-8',sub:'להרגעה מהירה לפני שינה',breath:{p:BR(4,7,8,0),rounds:8}},
+  {id:'br-dia',cat:'breath',title:'נשימה סרעפתית',sub:'שאיפה לבטן, נשיפה ארוכה. מרגיע את המערכת',breath:{p:BR(4,0,6,0),rounds:18}},
+  {id:'sl-wind',cat:'sleep',title:'הכנה לשינה',sub:'10 דקות שמורידות הילוך לקראת הלילה',steps:[
+    RS('מורידים הילוך',40,'מעמעמים אור וסוגרים מסכים. ישיבה נוחה ושלוש נשימות איטיות.'),
+    RS('צוואר וכתפיים',60,'עיגולים איטיים בצוואר ובכתפיים, משחררים כל מתח של היום.',['traps','shoulders']),
+    RS('תנוחת ילד',90,'ברכיים על הרצפה, מניחים את המצח והידיים קדימה. נושמים אל הגב.',['lats','lowback']),
+    RS('רגליים על הקיר',120,'שוכבים על הגב והרגליים מורמות על הקיר. עיניים עצומות ונשימה רגועה.',['hams','calves']),
+    RS('נשימה 4-7-8',90,'שאיפה 4 שניות, החזקה 7, נשיפה איטית 8. חוזרים בקצב שלכם.'),
+    RS('סריקת גוף',150,'עוברים בתשומת לב מכפות הרגליים ועד הראש ומשחררים כל אזור. אין מה לעשות, רק להרגיש.')]},
+  {id:'sl-scan',cat:'sleep',title:'סריקת גוף להרדמות',sub:'שוכבים במיטה ומשחררים אזור אחרי אזור',steps:[
+    RS('כפות רגליים ושוקיים',45,'שוכבים על הגב. מרגישים את כפות הרגליים והשוקיים ומשחררים אותם לגמרי.',['calves']),
+    RS('ברכיים וירכיים',45,'משחררים את הירכיים, הרגליים כבדות ורפויות.',['quads','hams']),
+    RS('אגן וישבן',45,'משחררים את האגן והישבן אל המזרן.',['glutes']),
+    RS('בטן',45,'הבטן רכה. עם כל נשימה היא עולה ויורדת בלי מאמץ.',['abs']),
+    RS('גב',45,'מרגישים את הגב נשען על המזרן, מתיישר ומשתחרר.',['lowback','lats']),
+    RS('חזה וכתפיים',45,'הכתפיים יורדות רחוק מהאוזניים והחזה נפתח.',['chest','shoulders']),
+    RS('זרועות וידיים',45,'מהכתף ועד קצות האצבעות. הכול כבד ורגוע.',['biceps','triceps','forearms']),
+    RS('צוואר, פנים וראש',45,'משחררים את הלסת, את המצח ואת העיניים. מותר להירדם.',['traps'])]}
+];
+const recSec=r=>r.breath?r.breath.p.reduce((a,x)=>a+x[1],0)*r.breath.rounds:r.steps.reduce((a,s)=>a+s.sec,0);
+const recMin=r=>Math.max(1,Math.round(recSec(r)/60));
+let recInt=null,recLockH=null;
+function recCard(t){
+  const m=today().slice(0,7),n=t.rec.filter(r=>r.d.startsWith(m)).length;
+  return `<div class="card rec-card" style="margin-top:12px"><div class="row"><span class="rec-emo">🧘</span><div class="grow"><b>יום רגוע?</b><div class="small muted">מתיחות, ניידות, נשימות והכנה לשינה · 3 עד 10 דקות${n?` · ${n} סשנים החודש`:''}</div></div><button class="btn btn-primary btn-sm" data-act="recOpen">לתכנים</button></div></div>`;
+}
+function recSheet(cat){
+  cat=cat||ui.recCat||(new Date().getHours()>=20?'sleep':'stretch');ui.recCat=cat;
+  const L=REC.filter(r=>r.cat===cat);
+  sheet('התאוששות',`<div class="pills" style="margin-bottom:12px">${REC_CATS.map(([k,n,e])=>`<button type="button" class="pill ${k===cat?'on':''}" data-act="recCat" data-v="${k}">${e} ${n}</button>`).join('')}</div>
+    <div class="stack" style="gap:8px">${L.map(r=>`<div class="item"><div class="grow" style="min-width:0"><b>${esc(r.title)}</b><div class="small muted">${recMin(r)} דק׳ · ${esc(r.sub)}</div></div><button type="button" class="btn btn-primary btn-sm" data-act="recStart" data-v="${r.id}">${mini(I.play,14)} התחלה</button></div>`).join('')}</div>`,()=>{},'סגירה');
+}
+const recEl=()=>{const R=ui.rec;return R.acc+(R.paused?0:Date.now()-R.rs)};
+function recChime(soft){if(!ls.get('yf-sound',true))return;try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume&&actx.resume();tone(soft?392:528,0,.7,'sine',.1);if(!soft)tone(660,.18,.8,'sine',.07)}catch(e){}}
+function recLock(on){try{if(on&&navigator.wakeLock)navigator.wakeLock.request('screen').then(l=>{recLockH=l}).catch(()=>{});else if(recLockH){recLockH.release();recLockH=null}}catch(e){}}
+function recStart(id){
+  const r=REC.find(x=>x.id===id);if(!r)return;
+  try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume&&actx.resume()}catch(e){}
+  ui.rec={id,acc:0,rs:Date.now(),paused:false,i:0,ph:-1,done:false};recLock(true);clearInterval(recInt);recInt=setInterval(recTick,200);window.scrollTo(0,0);render();
+}
+function recExit(){clearInterval(recInt);recInt=null;recLock(false);ui.rec=null;window.scrollTo(0,0);render()}
+function recFinish(){
+  const R=ui.rec,r=REC.find(x=>x.id===R.id);R.done=true;clearInterval(recInt);recInt=null;recLock(false);recChime();
+  const me=T(user.uid);me.rec=me.rec.concat([{d:today(),id:r.id,sec:recSec(r)}]).slice(-200);save(me,'rec');render();
+}
+function recStepAt(r,ms){let c=0;for(let i=0;i<r.steps.length;i++){c+=r.steps[i].sec*1000;if(ms<c)return {i,end:c,start:c-r.steps[i].sec*1000}}return {i:r.steps.length-1,end:c,start:c}}
+function recTick(){
+  const R=ui.rec;if(!R||R.done||!$('#recView')){clearInterval(recInt);recInt=null;return}
+  if(R.paused)return;
+  const r=REC.find(x=>x.id===R.id),el=recEl(),tot=recSec(r)*1000;
+  if(el>=tot){recFinish();return}
+  const left=Math.ceil((tot-el)/1000),tl=$('#recTot');if(tl)tl.textContent='נשארו '+mmss(left);
+  if(r.breath){
+    const p=r.breath.p,cyc=p.reduce((a,x)=>a+x[1],0),sec=el/1000,rt=sec%cyc;let acc=0,pi=0;for(;pi<p.length;pi++){if(rt<acc+p[pi][1])break;acc+=p[pi][1]}
+    const ph=p[pi],rem=Math.ceil(acc+ph[1]-rt),idx=Math.floor(sec/cyc)*10+pi,c=$('#recC');
+    $('#recP').textContent=ph[0];$('#recS').textContent=rem;$('#recR').textContent='סבב '+(Math.floor(sec/cyc)+1)+' מתוך '+r.breath.rounds;
+    if(R.ph!==idx){R.ph=idx;if(c){if(ph[2]==='in'){c.style.transition=`transform ${ph[1]}s ease-in-out`;c.style.transform='scale(1)'}else if(ph[2]==='out'){c.style.transition=`transform ${ph[1]}s ease-in-out`;c.style.transform='scale(.5)'}}
+      if(ls.get('yf-sound',true)&&ph[2]!=='hold')try{actx&&tone(ph[2]==='in'?440:330,0,.5,'sine',.05)}catch(e){};try{navigator.vibrate&&navigator.vibrate(30)}catch(e){}}
+  }else{
+    const s=recStepAt(r,el);
+    if(s.i!==R.i){R.i=s.i;recChime(true);render();return}
+    const t1=$('#recT');if(t1)t1.textContent=mmss(Math.ceil((s.end-el)/1000));
+    const b=$('#recBar');if(b)b.style.width=(el/tot*100)+'%';
+  }
+}
+function renderRec(t){
+  $('#top').hidden=true;$('#tabs').innerHTML='';
+  const R=ui.rec,r=REC.find(x=>x.id===R.id);R.ph=-1;
+  const top=`<div class="rec-top"><button class="icon-btn" data-act="recExit" aria-label="יציאה מהסשן">${I.x}</button><div class="grow" style="min-width:0"><div class="small muted">${REC_CATS.find(c=>c[0]===r.cat)[2]} ${esc(r.title)}</div><b class="num" id="recTot">נשארו ${mmss(Math.max(0,Math.ceil(recSec(r)-recEl()/1000)))}</b></div></div>`;
+  if(R.done){
+    const wk=weekStart(today()),n=t.rec.filter(x=>x.d>=wk).length;
+    $('#app').innerHTML=`<div class="rec-view" id="recView"><div class="rec-top"><div class="grow"></div></div><div class="rec-done"><div class="rec-big">🌙</div><h1 class="h-display">כל הכבוד!</h1><p class="muted">סיימת ${esc(r.title)} · ${recMin(r)} דקות של התאוששות.</p><div class="stats" style="margin:16px 0"><div class="stat"><b class="num">${n}</b><span>סשנים השבוע</span></div><div class="stat"><b class="num">${t.rec.length}</b><span>סה״כ סשנים</span></div></div><button class="btn btn-primary btn-block" data-act="recExit">סיום</button></div></div>`;return;
+  }
+  const bar=`<div class="aw-prog" aria-hidden="true"><i id="recBar" style="width:${recEl()/(recSec(r)*1000)*100}%"></i></div>`;
+  const ctl=(back)=>`<div class="rec-ctl">${back?`<button class="icon-btn" data-act="recSkip" data-v="-1" aria-label="הקודם">${I.next}</button>`:'<span></span>'}<button class="rec-play" data-act="recPause" aria-label="${R.paused?'המשך':'השהיה'}">${R.paused?mini(I.play,28):'<svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1.5"/><rect x="14" y="5" width="4" height="14" rx="1.5"/></svg>'}</button>${back?`<button class="icon-btn" data-act="recSkip" data-v="1" aria-label="הבא">${I.prev}</button>`:'<span></span>'}</div>`;
+  if(r.breath){
+    $('#app').innerHTML=`<div class="rec-view" id="recView">${top}${bar}<div class="rec-breath"><div class="rec-circle-w"><div class="rec-circle" id="recC" style="transform:scale(.5)"></div><div class="rec-circle-t"><b id="recP">התחילו לנשום</b><span class="num" id="recS"></span></div></div><div class="muted num" id="recR" style="margin-top:18px"></div><p class="small muted" style="max-width:280px;margin:14px auto 0">נושמים לפי העיגול: גדל = שאיפה, קטן = נשיפה. אפשר לעצום עיניים.</p></div>${ctl(false)}</div>`;
+    return;
+  }
+  const s=r.steps[R.i],nx=r.steps[R.i+1],st=recStepAt(r,recEl());
+  $('#app').innerHTML=`<div class="rec-view" id="recView">${top}${bar}<div class="rec-step"><div class="small muted num">שלב ${R.i+1} מתוך ${r.steps.length}</div><div class="rec-timer num" id="recT">${mmss(Math.ceil((st.end-recEl())/1000))}</div><h2 class="rec-name">${esc(s.n)}</h2><p class="rec-txt">${esc(s.txt)}</p>${s.mus.length?`<div class="rec-body">${bodyMap(bodyMus({p:s.mus,s:[]}),false,true)}</div>`:''}</div>${nx?`<div class="small muted" style="text-align:center">הבא: <b>${esc(nx.n)}</b></div>`:''}${ctl(true)}</div>`;
+}
+/* =========================================================
+   ארוחות מומלצות (אופציונלי, יקיר מפעיל): coach/settings.meals [{id,title,type,goals[],kcal,prot,min,text,img,video,at}] + mealsOn.
+   המתאמנים קוראים רק את pub.meals {on,list}, שנכתב על ידי אפליקציית יקיר (syncMeals) ורק כשהאפשרות פעילה.
+   מטרת המתאמן: coach.mgoal (cut|bulk|keep).
+   ========================================================= */
+const MGOALS=[['cut','חיטוב'],['bulk','מסה'],['keep','שמירה']],MTYPES=[['bf','בוקר'],['ln','צהריים'],['dn','ערב'],['sn','חטיף']];
+const MGN=Object.fromEntries(MGOALS),MTN=Object.fromEntries(MTYPES);
+const MEALS_ALL=()=>((DB.coach.settings||{}).meals)||[];
+const mealList=()=>isCoach?MEALS_ALL():((PUB().meals||{}).list||[]);
+const mealsOn=()=>{const m=PUB().meals;return !!(m&&m.on&&(m.list||[]).length)};
+function syncMeals(){
+  const s=DB.coach.settings||{},n=s.mealsOn?{on:true,list:MEALS_ALL()}:{on:false,list:[]};
+  if(JSON.stringify(n)===JSON.stringify(PUB().meals||null))return;
+  DB.pub=Object.assign({},PUB(),{meals:n});api.set('pub','main',{meals:n});
+}
+function mealsBlock(){
+  const L=MEALS_ALL(),on=!!(DB.coach.settings||{}).mealsOn;
+  return `<div class="h-sec"><span>ארוחות מומלצות · ${L.length}</span><button class="btn btn-ghost btn-sm" data-act="mealNew">+ ארוחה</button></div>
+  <div class="item"><div class="grow"><b>להציג למתאמנים</b><div class="small muted">כשזה כבוי, המתאמנים לא רואים את העמוד בכלל</div></div><label class="switch"><input type="checkbox" data-act="mealsOn" ${on?'checked':''} aria-label="הצגת ארוחות מומלצות למתאמנים"><span></span></label></div>
+  <div class="stack" style="margin-top:8px">${L.length?L.map(m=>`<div class="item">${m.img&&/^https?:\/\//i.test(m.img)?`<img class="meal-th" src="${esc(m.img)}" alt="" loading="lazy">`:'<span class="meal-th ph">🍽️</span>'}<span class="grow" style="min-width:0"><b>${esc(m.title)}</b><div class="small muted num">${MTN[m.type]||''}${m.kcal?' · '+m.kcal+' קק״ל':''}${m.prot?' · '+m.prot+' ג׳ חלבון':''}${(m.goals||[]).length?' · '+m.goals.map(g=>MGN[g]).join(', '):''}</div></span><button class="icon-btn sm" data-act="mealEdit" data-id="${m.id}" aria-label="עריכה">${I.edit}</button><button class="icon-btn sm" data-act="mealDel" data-id="${m.id}" aria-label="מחיקה">${I.trash}</button></div>`).join(''):'<div class="empty"><b>עוד אין ארוחות</b>הוסיפו ארוחות מהירות עם תמונה, קלוריות וחלבון, וקישור לסרטון מאינסטגרם או טיקטוק.</div>'}</div>`;
+}
+function mealSheet(m){
+  const cld=cldOn(),g=m?m.goals||[]:[];
+  sheet(m?'עריכת ארוחה':'ארוחה מומלצת',`${fld('ml-t','שם הארוחה','required maxlength="80" placeholder="למשל: חביתת חלבונים עם ירקות"',m?m.title:'')}
+    <div class="field"><label for="ml-ty">סוג</label><select id="ml-ty" name="ml-ty">${MTYPES.map(([k,n])=>`<option value="${k}" ${m&&m.type===k?'selected':''}>${n}</option>`).join('')}</select></div>
+    <div class="field"><label>מתאים למטרה</label><div class="mus-pick">${MGOALS.map(([k,n])=>`<label class="mchip ${g.includes(k)?'p':''}" style="cursor:pointer"><input type="checkbox" name="ml-g-${k}" ${g.includes(k)?'checked':''} style="display:none" onchange="this.parentNode.className='mchip '+(this.checked?'p':'')">${n}</label>`).join('')}</div><span class="small muted">בלי סימון: מתאים לכולם</span></div>
+    <div class="two">${fld('ml-k','קלוריות','type="number" min="0" inputmode="numeric"',m&&m.kcal||'')}${fld('ml-p','חלבון (גרם)','type="number" min="0" inputmode="numeric"',m&&m.prot||'')}</div>
+    ${fld('ml-m','זמן הכנה (דקות)','type="number" min="0" inputmode="numeric"',m&&m.min||'')}
+    <div class="field"><label for="ml-x">מרכיבים והכנה</label><textarea id="ml-x" name="ml-x" maxlength="800" placeholder="3 ביצים, עגבנייה, גבינה לבנה. מטגנים 5 דקות…">${esc(m?m.text||'':'')}</textarea></div>
+    <div class="field"><label for="e-img">תמונה של הארוחה (לא חובה)</label><input id="e-img" name="ml-i" type="url" dir="ltr" inputmode="url" placeholder="https://…" value="${esc(m&&m.img||'')}">${cld?`<label class="btn btn-ghost btn-sm upload" style="margin-top:8px">${mini(I.cam,14)} העלאה מהטלפון<input type="file" id="e-imgfile" accept="image/*"></label><span class="small muted" id="e-imgst"></span>`:'<span class="small muted">בלי חשבון Cloudinary אפשר להדביק קישור לתמונה.</span>'}</div>
+    ${fld('ml-v','סרטון באינסטגרם / טיקטוק / יוטיוב (לא חובה)','type="url" dir="ltr" inputmode="url" placeholder="https://"',m&&m.video||'')}`,fd=>{
+    const title=(fd['ml-t']||'').trim();if(!title)return false;
+    const url=k=>{let u=(fd[k]||'').trim();if(u&&!/^https?:\/\//i.test(u))u='https://'+u;if(u){try{new URL(u)}catch(x){return null}}return u};
+    const img=url('ml-i'),video=url('ml-v');if(img===null||video===null){toast('אחד הקישורים לא תקין');return false}
+    const o={id:m?m.id:uid(),title,type:fd['ml-ty']||'ln',goals:MGOALS.map(x=>x[0]).filter(k=>fd['ml-g-'+k]),kcal:Math.max(0,+fd['ml-k']||0),prot:Math.max(0,+fd['ml-p']||0),min:Math.max(0,+fd['ml-m']||0),text:(fd['ml-x']||'').trim(),img,video,at:m?m.at:Date.now()};
+    saveSettings({meals:MEALS_ALL().filter(x=>x.id!==o.id).concat([o])});setTimeout(syncMeals,0);toast('נשמר');
+  },'שמירה');
+  const fi=$('#e-imgfile');if(fi)fi.addEventListener('change',()=>{const f=fi.files[0],st=$('#e-imgst');if(!f)return;uploadVideo(f,q=>{st.textContent='מעלה… '+Math.round(q*100)+'%'},'image').then(u=>{$('#e-img').value=u;st.textContent='הועלה ✓'}).catch(()=>{st.textContent='ההעלאה נכשלה, אפשר להדביק קישור'})});
+}
+/* ---- צד המתאמן ---- */
+function mealsCard(t){
+  if(!mealsOn())return '';
+  return `<div class="card rec-card" style="margin-top:12px"><div class="row"><span class="rec-emo">🥗</span><div class="grow"><b>ארוחות מומלצות מיקיר</b><div class="small muted">רעיונות מהירים לפי המטרה, עם קלוריות וחלבון</div></div><button class="btn btn-primary btn-sm" data-act="mealsOpen">לעמוד</button></div></div>`;
+}
+function renderMeals(t){
+  $('#top').hidden=true;$('#tabs').innerHTML='';
+  const all=mealList(),mg=t.mgoal||'',F=ui.mf||(ui.mf={g:mg?'mine':'all',t:''});
+  const list=all.filter(m=>(F.g==='all'||!(m.goals||[]).length||(m.goals||[]).includes(F.g==='mine'?mg:F.g))&&(!F.t||m.type===F.t));
+  const pill=(k,v,n,cur)=>`<button class="pill ${cur===v?'on':''}" data-act="mealF" data-v="${k}|${v}">${n}</button>`;
+  $('#app').innerHTML=`<div class="rec-view" id="mealsView" style="gap:12px"><div class="rec-top"><button class="icon-btn" data-act="mealsBack" aria-label="חזרה">${I.back}</button><h1 class="h-display grow" style="font-size:26px">תזונה והידרציה</h1></div>
+    <div class="small muted" style="margin-top:-4px">${mg?`המטרה שלך: <b style="color:var(--fg)">${MGN[mg]}</b> · `:''}${t.self?'הארוחות שהוספת לספרייה':'הארוחות כאן נבחרו על ידי יקיר'}</div>
+    ${nutriCard(t)}${waterCard(t)}
+    <div class="h-sec"><span>ארוחות מומלצות</span></div>
+    <div class="pills">${mg?pill('g','mine','המטרה שלי',F.g):''}${pill('g','all','הכול',F.g)}${MGOALS.map(([k,n])=>pill('g',k,n,F.g)).join('')}</div>
+    <div class="pills">${pill('t','','כל הסוגים',F.t)}${MTYPES.map(([k,n])=>pill('t',k,n,F.t)).join('')}</div>
+    <div class="stack" style="gap:12px">${list.length?list.map(m=>`<div class="card meal">${m.img&&/^https?:\/\//i.test(m.img)?`<img class="meal-img" src="${esc(m.img)}" alt="${esc(m.title)}" loading="lazy">`:''}<div class="row" style="margin-top:${m.img?'12px':'0'}"><b class="grow" style="font-size:17px">${esc(m.title)}</b><span class="chip">${MTN[m.type]||''}</span></div>
+      <div class="row wrap-ok" style="gap:6px;margin-top:8px">${m.kcal?`<span class="chip num">${m.kcal} קק״ל</span>`:''}${m.prot?`<span class="chip good num">${m.prot} ג׳ חלבון</span>`:''}${m.min?`<span class="chip num">${m.min} דק׳</span>`:''}${(m.goals||[]).map(g=>`<span class="chip warn">${MGN[g]}</span>`).join('')}</div>
+      ${m.text?`<p class="small" style="margin:10px 0 0;line-height:1.6;white-space:pre-line">${esc(m.text)}</p>`:''}
+      <div class="row wrap-ok" style="gap:8px;margin-top:12px"><button class="btn btn-primary btn-sm" data-act="mealLog" data-id="${m.id}">${mini(I.plus,14)} הוספה ליומן</button>${m.video&&/^https?:\/\//i.test(m.video)?`<a class="btn btn-ghost btn-sm" data-act="video" data-v="${esc(m.video)}" data-n="${esc(m.title)}" href="${esc(m.video)}" target="_blank" rel="noopener">${mini(I.play,14)} סרטון</a>`:''}</div></div>`).join(''):'<div class="empty">אין ארוחות שמתאימות לסינון.</div>'}</div></div>`;
+}
+/* =========================================================
+   סריקת ברקוד של מוצר מזון: מצלמה (BarcodeDetector, ואם אין אז ZXing) -> Open Food Facts (חינמי, בלי מפתח) -> קלוריות וחלבון לפי גרם.
+   נתוני המוצר מגיעים ממאגר ציבורי, לא לכל מוצר יש נתונים. תמונה של ארוחה בלי ברקוד לא מזוהה אוטומטית (דורש שרת ו-AI).
+   ========================================================= */
+let scanStop=null;
+function stopScan(){try{scanStop&&scanStop()}catch(e){}scanStop=null}
+function loadZX(){return window.ZXing?Promise.resolve(window.ZXing):new Promise((res,rej)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';s.onload=()=>res(window.ZXing);s.onerror=()=>rej(new Error('zx'));document.head.appendChild(s)})}
+function scanSheet(){
+  stopScan();
+  sheet('סריקת מוצר',`<p class="small muted" style="margin-top:0">מכוונים את המצלמה לברקוד שעל האריזה. קלוריות וחלבון נלקחים ממאגר מוצרים ציבורי.</p>
+    <div class="scan-box"><video id="scanVideo" playsinline muted></video><div class="scan-line"></div></div><div class="small muted" id="scanSt" style="text-align:center;margin:8px 0">מפעיל מצלמה…</div>
+    ${fld('sc-code','או מספר הברקוד (הספרות מתחת לפסים)','type="tel" inputmode="numeric" dir="ltr" autocomplete="off" placeholder="7290000066318"')}`,fd=>{
+    const c=(fd['sc-code']||'').replace(/\D/g,'');if(c.length<8){toast('מספר ברקוד לא תקין');return false}stopScan();lookupProduct(c);return false;
+  },'חיפוש');
+  startScan(c=>{stopScan();lookupProduct(c)});
+}
+async function startScan(onCode){
+  const st=$('#scanSt'),v=$('#scanVideo');if(!v)return;let stream=null,alive=true,reader=null,timer=null;
+  scanStop=()=>{alive=false;clearInterval(timer);try{reader&&reader.reset()}catch(e){}try{stream&&stream.getTracks().forEach(t=>t.stop())}catch(e){}};
+  const say=m=>{const s=$('#scanSt');if(s)s.textContent=m};
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){say('אין גישה למצלמה במכשיר הזה. אפשר להקליד את המספר.');return}
+  try{
+    if('BarcodeDetector' in window){
+      const det=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e']});
+      stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});if(!alive){stream.getTracks().forEach(t=>t.stop());return}
+      v.srcObject=stream;await v.play();say('מחפש ברקוד…');
+      timer=setInterval(async()=>{try{const r=await det.detect(v);if(r&&r[0]&&alive){alive=false;onCode(r[0].rawValue)}}catch(e){}},350);
+    }else{
+      const Z=await loadZX();if(!alive)return;reader=new Z.BrowserMultiFormatReader();say('מחפש ברקוד…');
+      reader.decodeFromConstraints({video:{facingMode:{ideal:'environment'}},audio:false},'scanVideo',(r)=>{if(r&&alive){alive=false;onCode(r.getText())}}).catch(()=>say('לא הצלחנו לפתוח מצלמה. אפשר להקליד את המספר.'));
+    }
+  }catch(e){say('לא הצלחנו לפתוח מצלמה (בדקו הרשאה). אפשר להקליד את המספר.')}
+}
+async function lookupProduct(code){
+  toast('מחפש מוצר…');
+  const ac=new AbortController(),to=setTimeout(()=>ac.abort(),9000);let p=null;
+  try{const r=await fetch('https://world.openfoodfacts.org/api/v2/product/'+encodeURIComponent(code)+'.json?fields=product_name,product_name_he,brands,nutriments,serving_size,code',{signal:ac.signal});const j=await r.json();p=j&&j.status!==0&&j.product?j.product:null}catch(e){p=null}
+  clearTimeout(to);
+  const n=p&&p.nutriments||{},kcal=+n['energy-kcal_100g']||(+n['energy_100g']?+n['energy_100g']/4.184:0),prot=+n['proteins_100g']||0,name=p?[(p.product_name_he||p.product_name||'').trim(),(p.brands||'').split(',')[0].trim()].filter(Boolean).join(' · '):'';
+  if(!p||!name||!kcal){
+    sheet('לא מצאנו נתונים',`<p style="margin-top:0">${p&&name?`המוצר <b>${esc(name)}</b> נמצא, אבל אין בו נתוני קלוריות.`:'המוצר עם הברקוד '+esc(code)+' לא נמצא במאגר.'}</p><p class="small muted">אפשר לרשום את הקלוריות ידנית לפי מה שכתוב על האריזה.</p>`,()=>{setTimeout(()=>{const b=document.createElement('button');b.dataset.act='eatAdd';document.body.appendChild(b);b.click();b.remove()},60)},'הוספה ידנית');
+    return;
+  }
+  const sm=String(p.serving_size||'').match(/(\d+(?:[.,]\d+)?)\s*(?:g|gr|גרם|ג)/i),sv=sm?parseFloat(sm[1].replace(',','.')):0,g0=sv>0&&sv<2000?Math.round(sv):100;
+  const calc=g=>({k:Math.round(kcal*g/100),p:Math.round(prot*g/100*10)/10});
+  sheet(esc(name),`<div class="stats" style="margin-bottom:12px"><div class="stat"><b class="num">${Math.round(kcal)}</b><span>קק״ל ל-100 ג׳</span></div><div class="stat"><b class="num">${kgf(prot)}</b><span>חלבון ל-100 ג׳</span></div></div>
+    ${fld('pr-g','כמה אכלת (גרם)','type="number" min="1" max="5000" inputmode="decimal"',g0)}${sv&&sv!==g0?'':sv?`<p class="small muted" style="margin-top:-6px">גודל מנה באריזה: ${Math.round(sv)} ג׳</p>`:''}
+    <div class="item" style="margin-bottom:10px"><span class="grow small muted">בסך הכל</span><b class="num" id="pr-tot">${calc(g0).k} קק״ל · ${kgf(calc(g0).p)} ג׳ חלבון</b></div>`,fd=>{
+    const g=+fd['pr-g'];if(!(g>0)){toast('כתבו כמה גרם אכלתם');return false}const c=calc(g),me=cur(),cut=addDays(today(),-14);
+    me.eat=(Array.isArray(me.eat)?me.eat:[]).filter(e=>e.d>=cut).concat([{d:today(),n:name.slice(0,60)+' '+Math.round(g)+' ג׳',k:c.k,p:c.p}]);save(me,'eat');toast('נרשם ביומן');
+  },'הוספה ליומן');
+  const gi=$('#pr-g');if(gi)gi.addEventListener('input',()=>{const c=calc(+gi.value||0);$('#pr-tot').textContent=c.k+' קק״ל · '+kgf(c.p)+' ג׳ חלבון'});
+}
+/* =========================================================
+   רענון תוכנית כל 3 חודשים + המלצה על שבוע דילואוד.
+   coach: planAt (תאריך רענון אחרון), planSnooze, dl {from,pct} שבוע דילואוד פעיל, dlAt, dlSnooze · members: planReq, dlReq (בקשה מהמתאמן)
+   ========================================================= */
+const PLAN_DAYS=90;
+const dstr=v=>typeof v==='number'?iso(new Date(v)):String(v||'').slice(0,10);
+const planBase=t=>dstr(t.planAt||t.joinedAt||t.sessions.map(s=>s.date).sort()[0]);
+const planAge=t=>{const b=planBase(t);return b?Math.max(0,Math.floor((parse(today())-parse(b))/864e5)):0};
+const planDue=t=>!t.self&&!t.planOnly&&t.plan.some(d=>d.ex.length)&&planAge(t)>=PLAN_DAYS;
+const planAgeTxt=t=>planAge(t)>=60?Math.floor(planAge(t)/30)+' חודשים':planAge(t)+' ימים';
+const manualDL=t=>{const d=t.dl;return d&&d.from&&today()>=d.from&&today()<=addDays(d.from,6)?d:null};
+/* מתי כדאי להוריד עומס: הרבה שבועות רצופים, עייפות גבוהה בצ׳ק-אין, או כשל בכמה סטים */
+function deloadAdvice(t){
+  if(t.self||t.planOnly||manualDL(t))return null;const td=today();
+  if(t.dlAt&&(parse(td)-parse(t.dlAt))/864e5<28)return null;
+  const ci=cycleInfo(t);if(ci&&ci.dl)return null;
+  const why=[],days={};workouts(t).forEach(w=>{const k=weekStart(w.d);days[k]=(days[k]||0)+1});
+  let cur=weekStart(td),n=0;if(!(days[cur]>=2))cur=addDays(cur,-7);while((days[cur]||0)>=2&&n<60){n++;cur=addDays(cur,-7)}
+  if(n>=6&&!(t.cycle&&t.cycle.on&&+t.cycle.deload>0))why.push(`${n} שבועות רצופים עם 2 אימונים ויותר`);
+  const ck=t.checkins.slice().sort((a,b)=>b.wk.localeCompare(a.wk))[0];
+  if(ck&&ck.wk>=addDays(weekStart(td),-7)&&+ck.fatigue>=4)why.push('עייפות גבוהה בצ׳ק-אין האחרון');
+  const fails=t.logs.filter(l=>l.fail&&l.d>=addDays(td,-7)).length;if(fails>=3)why.push(`כשל ב-${fails} סטים בשבוע האחרון`);
+  return why.length?{why}:null;
+}
+function planAdviceTrainee(t){
+  if(t.self||t.planOnly)return '';let h='';const dl=manualDL(t);
+  if(dl)return `<div class="banner">${I.timer}<div class="grow small"><b>שבוע דילואוד עד ${fmtShort(addDays(dl.from,6))}</b> · המשקלים בתוכנית הופחתו ב-${dl.pct}%. מתאמנים קל ובלי להגיע לכשל. הגוף מתאושש וחוזר חזק יותר.</div></div>`;
+  const a=deloadAdvice(t);
+  if(a&&(ls.get('yf-dlskip-'+t.id,'')||'')<=today())h+=`<div class="banner">${I.timer}<div class="grow small"><b>מומלץ שבוע דילואוד</b> · ${a.why.map(esc).join(' · ')}. שבוע עם פחות עומס עוזר לגוף להתאושש.</div>${t.dlReq?'<span class="chip warn">נשלח ליקיר</span>':`<button class="btn btn-primary btn-sm" data-act="dlAsk">ליידע את יקיר</button>`}<button class="icon-btn sm" data-act="dlSkip" aria-label="לא עכשיו">${I.x}</button></div>`;
+  if(planDue(t)&&(ls.get('yf-plskip-'+t.id,'')||'')<=today())h+=`<div class="banner">${I.cal}<div class="grow small"><b>הגיע הזמן לרענן את התוכנית</b> · עברו ${planAgeTxt(t)} מהעדכון האחרון. תוכנית שנשארת זהה מפסיקה לאתגר את הגוף.</div>${t.planReq?'<span class="chip warn">נשלח ליקיר</span>':`<button class="btn btn-primary btn-sm" data-act="planAsk">לבקש מיקיר</button>`}<button class="icon-btn sm" data-act="planSkip" aria-label="מאוחר יותר">${I.x}</button></div>`;
+  return h;
+}
+const planDueList=()=>tList().filter(t=>t.planReq||(planDue(t)&&!(t.planSnooze&&t.planSnooze>today())));
+const dlDueList=()=>tList().filter(t=>t.dlReq||(deloadAdvice(t)&&!(t.dlSnooze&&t.dlSnooze>today())));
+function planAdviceBlock(){
+  const P=planDueList(),D=dlDueList();if(!P.length&&!D.length)return '';
+  const acts=(t,k)=>`<div class="row wrap-ok" style="gap:6px;margin-top:10px"><button class="btn btn-primary btn-sm" data-act="openT" data-id="${t.id}">פתיחת פרופיל</button>${k==='p'?`<button class="btn btn-ghost btn-sm" data-act="planDone" data-id="${t.id}">רועננה ✓</button><button class="btn btn-ghost btn-sm" data-act="planLater" data-id="${t.id}">בעוד חודש</button>`:`<button class="btn btn-ghost btn-sm" data-act="dlOpen" data-id="${t.id}">הפעלת דילואוד</button><button class="btn btn-ghost btn-sm" data-act="dlLater" data-id="${t.id}">לא עכשיו</button>`}</div>`;
+  return `<div class="h-sec"><span>עדכוני תוכנית · ${P.length+D.length}</span></div><div class="stack">${P.map(t=>`<div class="card"><div class="row">${avatar(t,36)}<div class="grow" style="min-width:0"><b>${esc(cleanName(t.name))}</b><div class="small muted">רענון תוכנית · עברו ${planAgeTxt(t)}${t.planReq?' · ביקש/ה רענון':''}</div></div></div>${acts(t,'p')}</div>`).join('')}${D.map(t=>{const a=deloadAdvice(t);return `<div class="card"><div class="row">${avatar(t,36)}<div class="grow" style="min-width:0"><b>${esc(cleanName(t.name))}</b><div class="small muted">מומלץ שבוע דילואוד${t.dlReq?' · ביקש/ה':''}${a?' · '+a.why.map(esc).join(' · '):''}</div></div></div>${acts(t,'d')}</div>`}).join('')}</div>`;
+}
+function planAgeRow(t){
+  const dl=manualDL(t);
+  return `<div class="item" style="margin:8px 0;flex-wrap:wrap"><div class="grow small"><b>עדכון אחרון של התוכנית</b><div class="muted">${planBase(t)?fmt(planBase(t))+' · לפני '+planAgeTxt(t):'—'}${dl?` · <b style="color:var(--accent2)">שבוע דילואוד עד ${fmtShort(addDays(dl.from,6))}</b>`:''}</div></div><button class="btn btn-ghost btn-sm" data-act="planDone" data-id="${t.id}">סימון כרוענן</button><button class="btn btn-ghost btn-sm" data-act="dlOpen" data-id="${t.id}">דילואוד</button></div>`;
+}
+function dlSheet(t){
+  sheet('שבוע דילואוד',`<p class="small muted" style="margin-top:0">שבוע עם פחות עומס: אותם תרגילים, משקלים נמוכים יותר, בלי להגיע לכשל. המשקלים בתוכנית של ${esc(firstName(t))} יופחתו אוטומטית בשבוע הזה.</p>
+    <div class="field"><label for="dl-p">הורדת משקל</label><select id="dl-p" name="dl-p">${[30,40,50].map(p=>`<option value="${p}" ${p===40?'selected':''}>${p}%</option>`).join('')}</select></div>
+    <div class="field"><label for="dl-s">מתי מתחילים</label><select id="dl-s" name="dl-s"><option value="now">מהיום, 7 ימים</option><option value="next">מיום ראשון הקרוב</option></select></div>`,fd=>{
+    const me=T(t.id),from=fd['dl-s']==='next'?addDays(weekStart(today()),7):today(),pct=+fd['dl-p']||40;
+    me.dl={from,pct};me.dlAt=from;me.dlReq=null;save(me,'dl','dlAt','dlReq');toast('שבוע הדילואוד הופעל');
+    waNext('שבוע דילואוד הופעל ✅',`רוצה לעדכן את ${esc(firstName(me))} בוואטסאפ?`,me.phone,`היי ${firstName(me)}, בשבוע הקרוב (${fmtShort(from)}–${fmtShort(addDays(from,6))}) אנחנו עושים שבוע דילואוד: אותם תרגילים עם ${pct}% פחות משקל, בלי כשל. הגוף מתאושש ואחר כך חוזרים חזקים יותר 💪 יקיר`,'שליחת עדכון בוואטסאפ');
+  },'הפעלה');
+}
+/* =========================================================
+   יעדים אישיים: members.goals [{id,type:'lift'|'weight'|'count',title,ex,target,from,by,d0,done,doneAt}]
+   ========================================================= */
+const GOAL_T=[['lift','משקל בתרגיל'],['weight','משקל גוף'],['count','מספר אימונים']];
+function goalCur(t,g){
+  if(g.type==='lift'){const k=t.logs.filter(l=>l.ex===g.ex).map(l=>+l.kg||0);return k.length?Math.max(...k):0}
+  if(g.type==='weight')return bodyKg(t);
+  return new Set(workouts(t).filter(w=>w.d>=g.d0).map(w=>w.d)).size;
+}
+function goalPct(t,g){
+  const cur=goalCur(t,g);if(g.type==='count')return Math.min(1,cur/(+g.target||1));
+  const from=+g.from||0,to=+g.target;if(!cur)return 0;if(to===from)return cur===to?1:0;
+  return Math.max(0,Math.min(1,(cur-from)/(to-from)));
+}
+function goalsBlock(t,coach){
+  const L=(t.goals||[]).slice().sort((a,b)=>(a.done?1:0)-(b.done?1:0)||(a.by||'9').localeCompare(b.by||'9'));
+  if(coach&&!L.length)return '';
+  return `<div class="h-sec"><span>היעדים שלי · ${L.filter(g=>!g.done).length}</span>${coach?'':`<button class="btn btn-ghost btn-sm" data-act="goalNew">+ יעד</button>`}</div>
+  <div class="stack">${L.length?L.map(g=>{const p=goalPct(t,g),cur=goalCur(t,g),left=g.by?Math.ceil((parse(g.by)-parse(today()))/864e5):null,unit=g.type==='count'?'אימונים':'ק״ג';
+    return `<div class="card"><div class="row"><b class="grow" style="min-width:0">${esc(g.title)}</b>${g.done?`<span class="chip good">${mini(I.medal,12)} הושג</span>`:left!=null?`<span class="chip ${left<0?'bad':left<=14?'warn':''} num">${left<0?'עבר המועד':left===0?'היום':'עוד '+left+' ימים'}</span>`:''}${coach?'':`<button class="icon-btn sm" data-act="goalDel" data-id="${g.id}" aria-label="מחיקת יעד">${I.trash}</button>`}</div>
+    <div class="bar" style="margin-top:10px"><i style="width:${g.done?100:Math.round(p*100)}%"></i></div>
+    <div class="row small muted num" style="margin-top:6px"><span class="grow">${g.type==='count'?cur:kgf(cur)} מתוך ${kgf(g.target)} ${unit}</span><b style="color:var(--fg)">${g.done?100:Math.round(p*100)}%</b></div></div>`}).join(''):'<div class="empty"><b>עוד אין יעדים</b>למשל: סקוואט 100 ק״ג, ירידה ל-70 ק״ג או 50 אימונים עד סוף השנה.</div>'}</div>`;
+}
+function goalSheet(t){
+  const names=[...new Set([...t.plan.flatMap(d=>d.ex.map(e=>e.name)),...libNames()])];
+  sheet('יעד חדש',`<div class="field"><label for="gl-t">סוג היעד</label><select id="gl-t" name="gl-t">${GOAL_T.map(([k,n])=>`<option value="${k}">${n}</option>`).join('')}</select></div>
+    ${fld('gl-ex','תרגיל (רק ליעד משקל בתרגיל)','list="gl-lib" autocomplete="off" placeholder="למשל: סקוואט"')}<datalist id="gl-lib">${names.map(n=>`<option value="${esc(n)}">`).join('')}</datalist>
+    <div class="two">${fld('gl-v','הערך שרוצים להגיע אליו','type="number" min="1" step="0.5" inputmode="decimal" required placeholder="100"')}${fld('gl-by','עד מתי (לא חובה)','type="date"')}</div>
+    <p class="small muted" style="margin-bottom:0">ק״ג למשקל בתרגיל ולמשקל גוף, או מספר ימי אימון ליעד אימונים. ההתקדמות מתעדכנת לבד מהרישומים.</p>`,fd=>{
+    const type=fd['gl-t'],ex=(fd['gl-ex']||'').trim(),v=+fd['gl-v'];if(!(v>0)){toast('כתבו ערך ליעד');return false}
+    if(type==='lift'&&!ex){toast('בחרו תרגיל');return false}
+    const me=T(t.id),by=fd['gl-by']||'',from=type==='lift'?goalCur(me,{type,ex}):type==='weight'?bodyKg(me):0;
+    if(type==='weight'&&!from){toast('קודם רשמו מדידת משקל בהתקדמות');return false}
+    const title=type==='lift'?`${ex} ${kgf(v)} ק״ג`:type==='weight'?`משקל ${kgf(v)} ק״ג`:`${v} אימונים${by?' עד '+fmtShort(by):''}`;
+    me.goals=(me.goals||[]).concat([{id:uid(),type,title,ex:type==='lift'?ex:'',target:v,from,by,d0:today(),done:false}]).slice(-20);save(me,'goals');toast('היעד נוסף 🎯');
+  },'הוספה');
+}
+function checkGoals(t){
+  if(!t||ui.rec||ui.aw||ui.walk)return;const hit=(t.goals||[]).filter(g=>!g.done&&goalPct(t,g)>=1);if(!hit.length)return;
+  setTimeout(()=>{const me=T(t.id);if(!me)return;let n=null;me.goals=(me.goals||[]).map(g=>{if(!g.done&&goalPct(me,g)>=1){n=n||g;return Object.assign({},g,{done:true,doneAt:today()})}return g});if(n){save(me,'goals');celebratePR({vol:true,title:'יעד הושג!',sub:n.title})}},400);
+}
+/* =========================================================
+   מוכנות יומית: members.feel [{d,v 1-5}] + שינה + עומס אחרון + עייפות מהצ׳ק-אין
+   ========================================================= */
+function readiness(t){
+  const d=today(),P=[],f=(t.feel||[]).find(x=>x.d===d);
+  if(f)P.push([+f.v/5*100,.4]);else{const ck=t.checkins.slice().sort((a,b)=>b.wk.localeCompare(a.wk))[0];if(ck&&+ck.fatigue&&ck.wk>=addDays(weekStart(d),-7))P.push([(6-ck.fatigue)/5*100,.3])}
+  const sl=habVal(t,d,'sleep');if(sl!=null)P.push([Math.min(1,sl/7.5)*100,.3]);
+  const ws=new Set(workouts(t).map(w=>w.d));if(ws.size){const n3=[0,1,2].filter(i=>ws.has(addDays(d,-i))).length;P.push([[100,85,62,40][n3],.3])}
+  if(!P.length)return null;const w=P.reduce((a,x)=>a+x[1],0),s=Math.round(P.reduce((a,x)=>a+x[0]*x[1],0)/w);
+  return {s,f:!!f,tip:s>=75?'יום מצוין לאימון חזק 💪':s>=55?'אימון רגיל. מקשיבים לגוף':'כדאי אימון קל או יום התאוששות 🧘'};
+}
+function readyCard(t){
+  const r=readiness(t),d=today(),f=(t.feel||[]).find(x=>x.d===d);
+  return `<div class="card" style="margin-top:12px"><div class="row"><div class="dn-r" style="--p:${r?r.s:0};flex:none"><b class="num" style="font-size:18px">${r?r.s:'—'}</b></div><div class="grow" style="min-width:0"><b>מוכנות לאימון היום</b><div class="small muted">${r?r.tip:'ספרו איך אתם מרגישים ונחשב'}</div></div>${r&&r.s<55?`<button class="btn btn-ghost btn-sm" data-act="recOpen">התאוששות</button>`:''}</div>
+  <div class="row" style="gap:6px;margin-top:12px;justify-content:space-between"><span class="small muted">איך מרגישים?</span>${[['😫',1],['😕',2],['😐',3],['🙂',4],['🤩',5]].map(([e,v])=>`<button class="icon-btn ${f&&+f.v===v?'accent':''}" data-act="feelSet" data-v="${v}" aria-label="הרגשה ${v} מתוך 5" style="font-size:20px">${e}</button>`).join('')}</div></div>`;
+}
+/* =========================================================
+   תחזית שיא באימון החי: כשהמתאמן קרוב לשיא של תרגיל, מראים מה צריך כדי לשבור אותו
+   ========================================================= */
+function prHint(t,name){
+  if(manualDL(t))return '';const h=t.logs.filter(l=>l.ex===name&&+l.kg>0);if(h.length<3)return '';
+  const mk=Math.max(...h.map(l=>+l.kg)),br=Math.max(...h.filter(l=>+l.kg===mk).map(l=>+l.reps||0)),last=h.slice().sort((a,b)=>a.d.localeCompare(b.d)).pop();
+  if(last.d<addDays(today(),-21)||+last.kg<mk*.95)return '';
+  const inc=exMus(t,name).p.some(k=>LOWER.includes(k))&&mk>=40?5:mk>=20?2.5:1;
+  return `<div class="aw-sug"><span class="grow">🎯 קרובים לשיא! השיא שלך ${kgf(mk)} ק״ג × ${br}. כדי לשבור: <b>${br+1} חזרות</b> ב-${kgf(mk)} ק״ג, או <b>${kgf(roundKg(mk+inc))} ק״ג</b></span></div>`;
+}
+/* =========================================================
+   תזכורות תשלום: חידוש כרטיסייה (נשארו 2 ופחות) ומנוי חודשי/אונליין (4 ימים לפני סוף החודש), עם קישורי תשלום
+   ========================================================= */
+function payBtns(){
+  const P=PAY();return `${/^https?:/i.test(P.paybox)?`<a class="btn btn-primary btn-sm" href="${esc(P.paybox)}" target="_blank" rel="noopener">תשלום בפייבוקס</a>`:''}${P.bit?(/^https?:/i.test(P.bit)?`<a class="btn btn-ghost btn-sm" href="${esc(P.bit)}" target="_blank" rel="noopener">תשלום בביט</a>`:`<span class="chip">ביט: <span dir="ltr" style="user-select:all">${esc(P.bit)}</span></span>`):''}`;
+}
+function renewPayCard(t,ci){
+  if(billOf(t)!=='card'||!ci.low||t.self)return '';const amt=cardPriceFor(t,t.card.size),b=payBtns();
+  return `<div class="card pay-card" style="margin-top:8px"><div class="small muted">חידוש כרטיסייה${ci.left?' · נשארו '+ci.left+' אימונים':' · הכרטיסייה נגמרה'}</div>${amt?`<b class="num" style="font-family:var(--display);font-size:26px">${ils(amt)}</b>`:''}
+    <div class="row wrap-ok" style="gap:8px;margin-top:10px">${b}${t.renewReq?'<span class="chip good">נשלח ליקיר ✓</span>':`<button class="btn btn-ghost btn-sm" data-act="renewPaid">שילמתי, בקשת חידוש</button>`}</div></div>`;
+}
+function subSoonCard(t){
+  if(!isSub(t)||t.self||owed(t).amount)return '';const n=new Date(),last=new Date(n.getFullYear(),n.getMonth()+1,0).getDate();if(n.getDate()<last-3)return '';
+  const b=payBtns();return `<div class="card pay-card" style="margin-top:8px"><div class="small muted">המנוי מתחדש ב-1 לחודש</div><b class="num" style="font-family:var(--display);font-size:26px">${ils(rateOf(t))}</b><div class="small muted">אפשר לשלם כבר עכשיו, ואחרי התשלום ליקיר מגיעה התראה כשהחודש מתחיל.</div>${b?`<div class="row wrap-ok" style="gap:8px;margin-top:10px">${b}</div>`:''}</div>`;
+}
+/* =========================================================
+   דוח חודשי ליקיר: הכנסות, מי התמיד, מי ירד בפעילות, חידושים. מסך + PDF
+   ========================================================= */
+const KIND_N={card:'כרטיסיות',single:'אימונים בודדים',monthly:'מנויים',online:'אונליין',plan:'תוכניות'};
+function monthStats(ym){
+  const all=payments(),pays=all.filter(x=>x.d.slice(0,7)===ym),pv=ymAdd(ym,-1),prev=all.filter(x=>x.d.slice(0,7)===pv).reduce((a,x)=>a+x.amount,0),total=pays.reduce((a,x)=>a+x.amount,0);
+  const days=(t,m)=>new Set([...workouts(t).filter(w=>w.d.slice(0,7)===m).map(w=>w.d),...t.sessions.filter(s=>s.st==='came'&&s.date.slice(0,7)===m).map(s=>s.date)]).size;
+  const rows=tList().map(t=>({t,n:days(t,ym),p:days(t,pv)})).sort((a,b)=>b.n-a.n),kinds=Object.keys(KIND_N).map(k=>{const l=pays.filter(x=>x.kind===k);return {k,n:l.length,a:l.reduce((x,y)=>x+y.amount,0)}}).filter(x=>x.n);
+  return {ym,pays,total,prev,kinds,rows,sessions:rows.reduce((a,r)=>a+r.n,0),active:rows.filter(r=>r.n>0).length,steady:rows.filter(r=>r.n>=8),dropped:rows.filter(r=>r.p>=4&&r.n<=r.p/2),idle:rows.filter(r=>!r.n),renew:pays.filter(x=>x.kind==='card'),joined:tList().filter(t=>dstr(t.joinedAt).slice(0,7)===ym)};
+}
+function monthReportSheet(ym){
+  ym=ym||ui.incM||today().slice(0,7);const s=monthStats(ym),names=l=>l.map(r=>esc(firstName(r.t||r))).join(', ')||'—';
+  sheet('דוח חודשי · '+ymName(ym),`<div class="stats"><div class="stat"><b class="num" style="font-size:24px">${ils(s.total)}</b><span>הכנסות${s.prev?` · ${s.total>=s.prev?'▲':'▼'} ${Math.abs(Math.round((s.total-s.prev)/s.prev*100))}%`:''}</span></div><div class="stat"><b class="num" style="font-size:24px">${s.active}/${s.rows.length}</b><span>מתאמנים פעילים</span></div><div class="stat"><b class="num" style="font-size:24px">${s.sessions}</b><span>ימי אימון</span></div></div>
+    <div class="stack" style="gap:10px;margin-top:12px">
+      <div class="item"><span class="grow small"><b>המתמידים</b> (8 ימי אימון ומעלה)<div class="muted">${names(s.steady)}</div></span></div>
+      <div class="item"><span class="grow small"><b>ירדו בפעילות</b><div class="muted">${names(s.dropped)}</div></span></div>
+      <div class="item"><span class="grow small"><b>לא התאמנו החודש</b><div class="muted">${names(s.idle)}</div></span></div>
+      <div class="item"><span class="grow small"><b>חידשו כרטיסייה</b><div class="muted">${[...new Set(s.renew.map(x=>firstName(x.t)))].map(esc).join(', ')||'—'}</div></span></div>
+      <div class="item"><span class="grow small"><b>הצטרפו החודש</b><div class="muted">${names(s.joined)}</div></span></div></div>
+    <button type="button" class="btn btn-primary btn-block" style="margin-top:14px" data-act="reportPdf" data-v="${ym}">${mini(I.download,16)} ייצוא ל-PDF</button>`,()=>{},'סגירה');
+}
+async function renderReportPages(s,useLogo){
+  try{await Promise.all(['800 40px Rubik','700 40px Rubik','500 40px Rubik','400 40px Heebo'].map(f=>document.fonts.load(f)))}catch(e){}
+  let logo=useLogo?await loadImg('logo-print.png'):null;
+  const W=1240,H=1754,M=90,R=W-M,F=(w,px)=>`${w} ${px}px Rubik,Heebo,Arial,sans-serif`,INK='#161616',MU='#6b6b72',AC='#ee6c33',LN='#e6e6ea',pages=[];let cv,g,y;
+  const rr=(x,yy,w,h,r)=>{g.beginPath();g.moveTo(x+r,yy);g.arcTo(x+w,yy,x+w,yy+h,r);g.arcTo(x+w,yy+h,x,yy+h,r);g.arcTo(x,yy+h,x,yy,r);g.arcTo(x,yy,x+w,yy,r);g.closePath()};
+  const txt=(t,x,yy,f,c,al)=>{g.font=f;g.fillStyle=c;g.textAlign=al||'right';g.direction='rtl';g.fillText(String(t),x,yy)};
+  const nl=()=>{if(cv)pages.push(cv.toDataURL('image/jpeg',.9));cv=document.createElement('canvas');cv.width=W;cv.height=H;g=cv.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,H);
+    if(logo){const lw=pages.length?200:300,lh=lw*logo.height/logo.width;g.drawImage(logo,(W-lw)/2,40,lw,lh);y=40+lh+50}else{txt('YAKIR LEVI',W/2,100,F(800,46),INK,'center');y=150}
+    txt('דוח חודשי · '+ymName(s.ym),R,y+30,F(800,48),INK);txt('נוצר ב-'+fmt(today()),M,y+30,F(400,24),MU,'left');y+=70;g.fillStyle=AC;g.fillRect(M,y,160,5);y+=44};
+  const need=h=>{if(y+h>H-110)nl()};
+  const sec=t=>{need(110);y+=26;txt(t,R,y,F(700,32),INK);y+=26};
+  const row=(a,b,c)=>{need(48);txt(a,R,y,F(500,26),INK);if(b!=null)txt(b,M+(c?330:0),y,F(700,26),INK,'left');g.fillStyle=LN;g.fillRect(M,y+14,R-M,2);y+=48};
+  const para=(t,color)=>{const words=String(t).split(' '),mx=R-M;let line='';const out=[];words.forEach(w=>{const tr=line?line+' '+w:w;g.font=F(400,25);if(g.measureText(tr).width>mx&&line){out.push(line);line=w}else line=tr});if(line)out.push(line);out.forEach(l=>{need(40);txt(l,R,y,F(400,25),color||MU);y+=38})};
+  nl();
+  /* כרטיסי מדדים */
+  const kp=[[ils(s.total),'הכנסות'+(s.prev?` · ${s.total>=s.prev?'▲':'▼'} ${Math.abs(Math.round((s.total-s.prev)/s.prev*100))}%`:'')],[s.active+'/'+s.rows.length,'מתאמנים פעילים'],[s.sessions,'ימי אימון'],[s.joined.length,'הצטרפו']],cw=(R-M-3*20)/4;
+  kp.forEach(([v,l],i)=>{const x=R-(i+1)*cw-i*20;g.fillStyle='#f4f4f6';rr(x,y,cw,150,22);g.fill();txt(v,x+cw/2,y+72,F(800,i?46:40),i?INK:AC,'center');txt(l,x+cw/2,y+114,F(500,22),MU,'center')});y+=190;
+  sec('פירוט הכנסות');if(s.kinds.length)s.kinds.forEach(k=>row(`${KIND_N[k.k]} · ${k.n}`,ils(k.a)));else para('אין תשלומים בחודש הזה.');
+  if(s.renew.length){sec('חידשו כרטיסייה');para([...new Set(s.renew.map(x=>cleanName(x.t.name)))].join(', '),INK)}
+  sec('המתמידים (8 ימי אימון ומעלה)');para(s.steady.map(r=>`${cleanName(r.t.name)} (${r.n})`).join(', ')||'אף אחד החודש.',INK);
+  sec('ירדו בפעילות לעומת החודש הקודם');para(s.dropped.map(r=>`${cleanName(r.t.name)} (${r.p} ← ${r.n})`).join(', ')||'אף אחד.',INK);
+  sec('לא התאמנו החודש');para(s.idle.map(r=>cleanName(r.t.name)).join(', ')||'כולם התאמנו.',INK);
+  if(s.joined.length){sec('הצטרפו החודש');para(s.joined.map(t=>cleanName(t.name)).join(', '),INK)}
+  sec('ימי אימון לפי מתאמן');s.rows.filter(r=>r.n||r.p).forEach(r=>row(cleanName(r.t.name),r.n+(r.p?`  (חודש קודם ${r.p})`:'')));
+  sec('כל התשלומים בחודש');if(s.pays.length)s.pays.slice().sort((a,b)=>a.d.localeCompare(b.d)).forEach(p=>{need(48);txt(`${fmtShort(p.d)} · ${cleanName(p.t.name)} · ${p.what}`,R,y,F(500,24),INK);txt(ils(p.amount),M,y,F(700,26),INK,'left');g.fillStyle=LN;g.fillRect(M,y+14,R-M,2);y+=48});else para('אין.');
+  txt('Yakir Levi · אימון אישי',W/2,H-50,F(500,22),MU,'center');
+  pages.push(cv.toDataURL('image/jpeg',.9));return {pages,W,H};
+}
+async function buildReportPdf(ym){
+  const JsPDF=await loadPdfLib(),s=monthStats(ym);let r;
+  try{r=await renderReportPages(s,true)}catch(e){if(e&&e.name==='SecurityError')r=await renderReportPages(s,false);else throw e}
+  const doc=new JsPDF({unit:'pt',format:'a4',orientation:'portrait',compress:true}),pw=doc.internal.pageSize.getWidth(),ph=doc.internal.pageSize.getHeight();
+  r.pages.forEach((src,i)=>{if(i)doc.addPage('a4','portrait');doc.addImage(src,'JPEG',0,0,pw,ph,undefined,'FAST')});
+  doc.setProperties({title:'דוח חודשי '+ym,author:'Yakir Levi'});return {blob:doc.output('blob'),pages:r.pages};
+}
+async function exportReport(ym){
+  toast('מכין PDF…');
+  try{
+    const {blob,pages}=await buildReportPdf(ym),name='דוח חודשי '+ym+'.pdf';pdfFile=new File([blob],name,{type:'application/pdf'});pdfPages=pages;
+    const share=!!(navigator.canShare&&navigator.canShare({files:[pdfFile]})),url=URL.createObjectURL(blob);
+    sheet('הדוח מוכן ✅',`<p class="muted" style="margin-top:0">${pages.length} ${pages.length===1?'עמוד':'עמודים'} · ${ymName(ym)}.</p><div class="stack">${share?`<button type="button" class="btn btn-primary btn-block" data-act="pdfShare">שמירה / שיתוף</button>`:`<a class="btn btn-primary btn-block" href="${url}" download="${esc(name)}">הורדת הקובץ</a>`}<button type="button" class="btn btn-ghost btn-block" data-act="pdfView">תצוגה מקדימה</button></div>`,()=>{},'סגירה');
+  }catch(e){console.error(e);toast('לא הצלחנו ליצור PDF. בדקו שיש אינטרנט ונסו שוב')}
+}
+/* =========================================================
+   אימון הליכה / ריצה בזמן אמת: צעדים מחיישן התנועה של הטלפון (בקירוב), מרחק וקצב מ-GPS.
+   עובד רק כשהאפליקציה פתוחה והמסך דלוק (אתר לא יכול לספור ברקע). בסיום נשמר: members.cardio [{d,type,sec,steps,m,kcal,at}] והצעדים מתווספים ליום.
+   ========================================================= */
+const WK_T={walk:['הליכה','🚶',.53,.75],run:['ריצה','🏃',1,1.05]};
+let wkInt=null,wkPos=null,wkMot=null;
+const hav=(a,b)=>{const R=6371000,r=x=>x*Math.PI/180,dl=r(b.latitude-a.latitude),dn=r(b.longitude-a.longitude),h=Math.sin(dl/2)**2+Math.cos(r(a.latitude))*Math.cos(r(b.latitude))*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
+const walkEl=()=>{const W=ui.walk;return W.acc+(W.paused?0:Date.now()-W.rs)};
+const walkSteps=W=>W.sens&&W.steps>0?W.steps:Math.round(W.m/WK_T[W.type][3]);
+const walkKcal=(W,t)=>Math.round((bodyKg(t)||70)*WK_T[W.type][2]*W.m/1000);
+function walkCard(t){
+  return `<div class="card rec-card" style="margin-top:12px"><div class="row"><span class="rec-emo">👟</span><div class="grow"><b>הליכה או ריצה</b><div class="small muted">סופרים צעדים, מרחק וקצב בזמן אמת</div></div></div>
+    <div class="row" style="gap:8px;margin-top:12px"><button class="btn btn-primary grow" data-act="walkStart" data-v="walk">🚶 הליכה</button><button class="btn btn-primary grow" data-act="walkStart" data-v="run">🏃 ריצה</button></div></div>`;
+}
+function walkStart(type){
+  const go=sensor=>{
+    ui.walk={type,acc:0,rs:Date.now(),paused:false,steps:0,m:0,sens:false,last:null,lp:9.8,base:9.8,lastStep:0,up:false,gps:false,t0:Date.now()};
+    if(sensor&&'DeviceMotionEvent' in window){wkMot=e=>{const W=ui.walk;if(!W||W.paused)return;const a=e.accelerationIncludingGravity;if(!a||a.x==null)return;
+      W.sens=true;const mag=Math.sqrt(a.x*a.x+a.y*a.y+a.z*a.z);W.lp=W.lp*.6+mag*.4;W.base=W.base*.985+W.lp*.015;const d=W.lp-W.base,now=Date.now();
+      if(d>.8&&!W.up&&now-W.lastStep>240){W.steps++;W.lastStep=now;W.up=true}else if(d<.2)W.up=false};window.addEventListener('devicemotion',wkMot)}
+    if(navigator.geolocation){wkPos=navigator.geolocation.watchPosition(p=>{const W=ui.walk;if(!W)return;W.gps=true;const c=p.coords;if(c.accuracy>35)return;
+      if(W.last&&!W.paused){const d=hav(W.last.c,c),dt=Math.max(1,(p.timestamp-W.last.ts)/1000);if(d>=2&&d<150&&d/dt<9)W.m+=d;else if(d>=150||d/dt>=9){}}
+      if(!W.last||!W.paused)W.last={c:{latitude:c.latitude,longitude:c.longitude},ts:p.timestamp}},()=>{},{enableHighAccuracy:true,maximumAge:1000,timeout:20000})}
+    recLock(true);clearInterval(wkInt);wkInt=setInterval(walkTick,500);window.scrollTo(0,0);render();
+  };
+  try{if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission==='function')DeviceMotionEvent.requestPermission().then(r=>go(r==='granted')).catch(()=>go(false));else go(true)}catch(e){go(false)}
+}
+function walkStop(){clearInterval(wkInt);wkInt=null;try{wkMot&&window.removeEventListener('devicemotion',wkMot)}catch(e){}wkMot=null;try{wkPos!=null&&navigator.geolocation.clearWatch(wkPos)}catch(e){}wkPos=null;recLock(false)}
+function walkTick(){
+  const W=ui.walk;if(!W||!$('#walkView')){walkStop();return}
+  const el=walkEl()/1000,km=W.m/1000,set=(id,v)=>{const n=$(id);if(n)n.textContent=v};
+  set('#wkSteps',walkSteps(W).toLocaleString('he-IL'));set('#wkTime',el>=3600?Math.floor(el/3600)+':'+pad(Math.floor(el%3600/60))+':'+pad(Math.floor(el%60)):mmss(Math.floor(el)));
+  set('#wkKm',km.toFixed(2));set('#wkPace',W.m>150?mmss(Math.round(el/km)):'—');set('#wkKcal',walkKcal(W,T(user.uid)));
+  const h=$('#wkHint');if(h)h.textContent=!W.sens&&!W.gps&&el>6?'לא מתקבל מידע מהחיישנים. בדקו שאישרתם גישה לתנועה ולמיקום.':!W.sens&&W.gps?'הצעדים מחושבים לפי המרחק (אין חיישן תנועה).':'';
+}
+function renderWalk(t){
+  $('#top').hidden=true;$('#tabs').innerHTML='';const W=ui.walk,T0=WK_T[W.type];
+  $('#app').innerHTML=`<div class="rec-view" id="walkView"><div class="rec-top"><div class="grow"><div class="small muted">${T0[1]} ${T0[0]} בזמן אמת</div></div></div>
+    <div class="rec-step"><div class="small muted">צעדים</div><div class="rec-timer num" id="wkSteps">0</div>
+      <div class="stats" style="width:100%;margin-top:18px"><div class="stat"><b class="num" id="wkTime">0:00</b><span>זמן</span></div><div class="stat"><b class="num" id="wkKm">0.00</b><span>ק״מ</span></div><div class="stat"><b class="num" id="wkPace">—</b><span>קצב לק״מ</span></div></div>
+      <div class="small muted" style="margin-top:10px"><span class="num" id="wkKcal">0</span> קק״ל משוער</div><div class="small" id="wkHint" style="color:var(--accent2);margin-top:8px;min-height:18px"></div></div>
+    <p class="small muted" style="text-align:center;margin:0">המסך נשאר דלוק והאפליקציה צריכה להישאר פתוחה. הצעדים בקירוב, והמרחק מה-GPS (עדיף בחוץ).</p>
+    <div class="rec-ctl"><button class="btn btn-ghost" data-act="walkCancel">ביטול</button><button class="rec-play" data-act="walkPause" aria-label="${W.paused?'המשך':'השהיה'}">${W.paused?mini(I.play,28):'<svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1.5"/><rect x="14" y="5" width="4" height="14" rx="1.5"/></svg>'}</button><button class="btn btn-primary" data-act="walkFinish">סיום</button></div></div>`;
+  walkTick();
+}
+function walkFinish(){
+  const W=ui.walk,t=T(user.uid),S={type:W.type,sec:Math.round(walkEl()/1000),steps:walkSteps(W),m:Math.round(W.m),kcal:walkKcal(W,t)};
+  walkStop();ui.walk=null;window.scrollTo(0,0);render();
+  if(S.sec<15&&!S.steps){toast('האימון קצר מדי, לא נשמר');return}
+  const T0=WK_T[S.type],km=S.m/1000;
+  sheet(`${T0[1]} סיכום ${T0[0]}`,`<div class="stats"><div class="stat"><b class="num">${S.steps.toLocaleString('he-IL')}</b><span>צעדים</span></div><div class="stat"><b class="num">${km.toFixed(2)}</b><span>ק״מ</span></div><div class="stat"><b class="num">${mmss(S.sec)}</b><span>זמן</span></div></div>
+    <div class="row small muted" style="margin-top:10px;justify-content:space-between"><span>${S.m>150?'קצב ממוצע '+mmss(Math.round(S.sec/km))+' לק״מ':''}</span><span class="num">${S.kcal} קק״ל משוער</span></div><p class="small muted">השמירה מוסיפה את הצעדים לספירה של היום.</p>`,()=>{
+    const me=T(user.uid),d=today(),before=new Set(achievements(me).earned.map(b=>b.id));
+    me.steps=me.steps.filter(x=>x.d!==d).concat([{d,n:stepsOn(me,d)+S.steps}]).sort((a,b)=>a.d.localeCompare(b.d)).slice(-400);
+    me.cardio=(me.cardio||[]).concat([Object.assign({d,at:Date.now()},S)]).slice(-60);save(me,'steps','cardio');
+    const nw=achievements(me).earned.find(b=>!before.has(b.id)&&/^s[tg]/.test(b.id));
+    if(nw){ls.set('yf-badges-'+me.id,achievements(me).earned.map(b=>b.id));prSound(false);confetti(80);toast(mini(I.medal,18)+' מדליה חדשה: '+esc(nw.title),'badge')}else toast('האימון נשמר');
+  },'שמירה');
+}
+function cardioBlock(t,coach){
+  const L=(t.cardio||[]).slice(-5).reverse();if(!L.length)return '';
+  return `<div class="h-sec"><span>הליכה וריצה</span></div><div class="stack">${L.map(c=>`<div class="item"><span class="rec-emo">${WK_T[c.type]?WK_T[c.type][1]:'🚶'}</span><div class="grow" style="min-width:0"><b>${WK_T[c.type]?WK_T[c.type][0]:''} · ${(c.m/1000).toFixed(2)} ק״מ</b><div class="small muted num">${fmtShort(c.d)} · ${mmss(c.sec)} · ${(c.steps||0).toLocaleString('he-IL')} צעדים</div></div></div>`).join('')}</div>`;
+}
+function ckCoachBlock(onlyOnline){
+  const os=tList().filter(t=>!onlyOnline||billOf(t)==='online'),wk=ckWk(),got=os.filter(t=>t.checkins.some(c=>c.wk===wk)),miss=os.filter(t=>!t.checkins.some(c=>c.wk===wk));
   if(!os.length)return '';
   return `<div class="h-sec"><span>צ׳ק-אינים השבוע · ${got.length}/${os.length}</span></div>
   <div class="stack">${got.sort((a,b)=>(!!a.ckfb[wk])-(!!b.ckfb[wk])).map(t=>`<div><div class="row small" style="margin-bottom:6px">${avatar(t,26)}<b>${esc(t.name)}</b></div>${ckHTML(t,t.checkins.find(c=>c.wk===wk),true)}</div>`).join('')}
@@ -1960,16 +2877,58 @@ function dashData(){
   return {from,
     idle:ts.filter(t=>(lastAct(t)||t.joinedAt||'')<=addDays(td,-10)&&!t.sessions.some(x=>x.date>=td&&x.st!=='late')).sort((a,b)=>(lastAct(a)||'').localeCompare(lastAct(b)||'')),
     prs:ts.flatMap(t=>records(t).filter(r=>r.d>=from).map(r=>({t,r}))),
-    vids:ts.filter(t=>billOf(t)==='online').reduce((a,t)=>a+t.vids.filter(v=>!t.fb[v.id]).length,0),
-    cks:ts.filter(t=>billOf(t)==='online').filter(t=>t.checkins.some(c=>c.wk===ckWk()&&!t.ckfb[c.wk])).length};
+    vids:ts.reduce((a,t)=>a+t.vids.filter(v=>!t.fb[v.id]).length,0),
+    cks:ts.filter(t=>t.checkins.some(c=>c.wk===ckWk()&&!t.ckfb[c.wk])).length,ideas:pendingIdeas().length,planadv:planDueList().length+dlDueList().length};
+}
+/* =========================================================
+   WHATSAPP מיקיר: סיכום שבועי לכל מתאמן + הודעה לכולם (כל לחיצה פותחת צ׳אט עם ההודעה מוכנה)
+   ========================================================= */
+function wkStats(t){
+  const a=weekStart(today()),pa=addDays(a,-7),pb=addDays(a,-1),ws=workouts(t),cur=ws.filter(w=>w.d>=a),prev=ws.filter(w=>w.d>=pa&&w.d<=pb);
+  const days=new Set([...cur.map(w=>w.d),...t.sessions.filter(s=>s.st==='came'&&s.date>=a&&s.date<=today()).map(s=>s.date)]).size;
+  return {days,vol:cur.reduce((x,w)=>x+w.vol,0),pv:prev.reduce((x,w)=>x+w.vol,0),recs:records(t).filter(r=>r.d>=a),steps:t.steps.filter(x=>x.d>=a).reduce((x,e)=>x+(+e.n||0),0),rec:t.rec.filter(r=>r.d>=a).length};
+}
+function wkText(t,extra){
+  const s=wkStats(t),n=firstName(t),x=(extra||'').trim(),up=s.pv>0&&s.vol>s.pv;
+  if(!s.days&&!s.vol)return `היי ${n}, לא ראיתי אימונים השבוע. הכול בסדר? אשמח לשמוע ולקבוע את האימון הבא 🙏${x?'\n'+x:''}\nיקיר`;
+  const L=[`היי ${n}! סיכום השבוע שלך 💪`,`• ${s.days} ${s.days===1?'יום אימון':'ימי אימון'}`];
+  if(s.vol)L.push(`• נפח כולל: ${kgf(s.vol)} ק״ג`);
+  if(s.steps)L.push(`• ${s.steps.toLocaleString('he-IL')} צעדים`);
+  if(s.rec)L.push(`• ${s.rec} סשני התאוששות 🧘`);
+  if(s.recs.length)L.push(`• 🏅 שיאים חדשים: ${[...new Set(s.recs.map(r=>r.type==='vol'?'נפח אימון':r.ex))].join(', ')}`);
+  if(up)L.push(`• 📈 עלייה של ${Math.round((s.vol/s.pv-1)*100)}% בנפח לעומת שבוע שעבר`);
+  L.push('');L.push(s.recs.length?'שברת שיאים השבוע, כל הכבוד! התקדמות יפה מאוד 🔥':(up||s.days>=3)?'שבוע מעולה וההתקדמות ניכרת. כל הכבוד!':'כל הכבוד על ההתמדה, ממשיכים חזק בשבוע הבא 💪');
+  if(x)L.push(x);L.push('יקיר');return L.join('\n');
+}
+const wkKey=()=>'yf-wk-'+weekStart(today());
+function weeklySheet(){
+  const ts=tList(),sent=ls.get(wkKey(),[]);
+  sheet('סיכום שבועי בוואטסאפ',`<p class="small muted" style="margin-top:0">לכל מתאמן נבנית הודעה לפי השבוע שלו (מיום ראשון): אימונים, נפח, שיאים, צעדים והתקדמות. לחיצה על ״שליחה״ פותחת את הוואטסאפ עם ההודעה מוכנה.</p>
+    <div class="field"><label for="wk-x">משפט נוסף לכולם (לא חובה)</label><input id="wk-x" name="wk-x" maxlength="160" placeholder="למשל: שבת שלום ונתראה ביום ראשון" autocomplete="off"></div>
+    <div class="stack" style="gap:8px;max-height:46vh;overflow:auto">${ts.map(t=>{const s=wkStats(t),done=sent.includes(t.id);return `<div class="item">${avatar(t,36)}<div class="grow" style="min-width:0"><b>${esc(cleanName(t.name))}</b><div class="small muted num">${s.days} אימונים · ${kgf(s.vol)} ק״ג${s.recs.length?' · 🏅 '+s.recs.length:''}</div></div>${t.phone?`<a class="btn ${done?'btn-ghost':'btn-wa'} btn-sm" data-act="wkSend" data-id="${t.id}" href="${waLink(t.phone,wkText(t,''))}" target="_blank" rel="noopener">${done?'נשלח ✓':mini(I.wa,14)+' שליחה'}</a>`:'<span class="chip">אין טלפון</span>'}</div>`}).join('')||'<div class="empty">אין מתאמנים עדיין.</div>'}</div>`,()=>{},'סגירה');
+}
+const BC_TPL={ny:'היי {שם}! שנה טובה ומתוקה 🍯🍎 שתהיה שנה של בריאות, כוח והמון אימונים טובים. יקיר',hag:'היי {שם}, חג שמח! 🎉 תיהנו מהחג ותשמרו על עצמכם. מחכה לראות אתכם באימונים. יקיר',sat:'היי {שם}, סוף שבוע נעים! 😎 תנוחו, תאכלו טוב ונתראה חזקים בשבוע הבא. יקיר',hol:'היי {שם}, בימים הקרובים אהיה בחופשה ואחזור לאימונים רגילים בקרוב. נתראה! יקיר',rem:'היי {שם}, תזכורת קטנה: אימון הוא הזמן שלך. קבעו את האימון הבא שלכם באפליקציה 💪 יקיר'};
+const BC_NAMES={ny:'שנה טובה',hag:'חג שמח',sat:'סוף שבוע',hol:'חופשה',rem:'תזכורת'};
+const bcText=(t,raw)=>String(raw||'').replace(/\{שם\}/g,firstName(t)).trim();
+function broadcastSheet(){
+  const ts=tList();
+  sheet('וואטסאפ לכל המתאמנים',`<p class="small muted" style="margin-top:0">כותבים הודעה אחת, ו-{שם} מוחלף בשם של כל מתאמן. וואטסאפ לא מאפשר לשלוח לכולם בלחיצה אחת, אז כל מתאמן מקבל כפתור משלו: לוחצים, מקישים ״שלח״ בוואטסאפ וחוזרים לכאן.</p>
+    <div class="pills" style="margin-bottom:8px">${Object.keys(BC_TPL).map(k=>`<button type="button" class="pill" data-act="bcTpl" data-v="${k}">${BC_NAMES[k]}</button>`).join('')}</div>
+    <div class="field"><label for="wa-t">ההודעה</label><textarea id="wa-t" name="wa-t" rows="4" maxlength="600" placeholder="היי {שם}, שנה טובה! …"></textarea></div>
+    <div class="row" style="gap:8px;margin-bottom:10px"><button type="button" class="btn btn-ghost btn-sm" data-act="bcCopy">${mini(I.copy,14)} העתקת ההודעה</button><span class="small muted grow">להדבקה ברשימת תפוצה בוואטסאפ</span></div>
+    <div class="stack" style="gap:8px;max-height:36vh;overflow:auto">${ts.map(t=>`<div class="item">${avatar(t,32)}<b class="grow" style="min-width:0">${esc(cleanName(t.name))}</b>${t.phone?`<a class="btn btn-wa btn-sm" data-act="bcSend" data-id="${t.id}" href="${waLink(t.phone,'')}" target="_blank" rel="noopener">${mini(I.wa,14)} שליחה</a>`:'<span class="chip">אין טלפון</span>'}</div>`).join('')||'<div class="empty">אין מתאמנים עדיין.</div>'}</div>`,()=>{},'סגירה');
 }
 function dashBlock(){
   const d=dashData(),tile=(k,n,l,hot)=>`<button class="stat dash-t" data-act="dash" data-v="${k}"><b class="num" style="${hot&&n?'color:var(--accent2)':''}">${n}</b><span>${l}</span></button>`;
-  return `<div class="h-sec"><span>השבוע במבט</span></div><div class="dash">${tile('idle',d.idle.length,'ממתינים לתשומת לב',1)}${tile('prs',d.prs.length,'שיאים השבוע')}${tile('vids',d.vids,'סרטונים לציון',1)}${tile('cks',d.cks,'צ׳ק-אינים חדשים',1)}</div>`;
+  return `<div class="h-sec"><span>השבוע במבט</span></div><div class="dash">${tile('idle',d.idle.length,'ממתינים לתשומת לב',1)}${tile('prs',d.prs.length,'שיאים השבוע')}${tile('vids',d.vids,'סרטונים לציון',1)}${tile('cks',d.cks,'צ׳ק-אינים חדשים',1)}${tile('ideas',d.ideas,'תרגילים שהציעו',1)}${tile('planadv',d.planadv,'לרענן תוכנית / דילואוד',1)}${tile('report',mini(I.download,26),'דוח חודשי · PDF')}<button class="stat dash-t" data-act="weekly"><b class="num">${mini(I.wa,28)}</b><span>סיכום שבועי בוואטסאפ</span></button></div>`;
 }
 function dashSheet(k){
   const d=dashData();
-  if(k==='vids'||k==='cks'){ui.tab='online';ui.sel=null;window.scrollTo(0,0);render();return}
+  if(k==='planadv')return sheet('עדכוני תוכנית',planAdviceBlock()||'<div class="empty">אין תוכניות שמחכות לרענון, וגם אין המלצות דילואוד כרגע.</div>',()=>{},'סגירה');
+  if(k==='report')return monthReportSheet(today().slice(0,7));
+  if(k==='cks')return sheet('צ׳ק-אינים השבוע',ckCoachBlock(false)||'<div class="empty">אין מתאמנים עדיין.</div>',()=>{},'סגירה');
+  if(k==='ideas'){const L=pendingIdeas();return sheet('תרגילים שהמתאמנים ראו',`<div class="stack">${L.length?L.map(({t,i})=>ideaRow(t,i,true)).join(''):'<div class="empty">אין קישורים חדשים.</div>'}</div>`,()=>{},'סגירה')}
+  if(k==='vids'){ui.tab='online';ui.sel=null;window.scrollTo(0,0);render();return}
   if(k==='idle')return sheet('ממתינים לתשומת לב',`<p class="small muted" style="margin-top:0">לא התאמנו 10 ימים ואין להם אימון בהמשך.</p><div class="stack" style="gap:10px">${d.idle.length?d.idle.map(missRow).join(''):'<div class="empty">כולם מתאמנים 🎉</div>'}</div>`,()=>{},'סגירה');
   return sheet('שיאים השבוע',`<div class="stack">${d.prs.length?d.prs.map(({t,r})=>`<div class="item"><span class="medal-ic">${mini(I.medal,20)}</span><div class="grow" style="min-width:0"><b>${esc(t.name)}</b><div class="small muted">${r.type==='vol'?'שיא נפח באימון':esc(r.ex)} · ${fmtShort(r.d)}</div></div><b class="num">${kgf(r.val)} ק״ג</b>${t.phone?`<a class="icon-btn sm wa" href="${waLink(t.phone,`היי ${firstName(t)}, ראיתי את השיא החדש ${r.type==='vol'?'בנפח':'ב'+r.ex} (${kgf(r.val)} ק״ג)! כל הכבוד 🔥 יקיר`)}" target="_blank" rel="noopener" aria-label="ברכה בוואטסאפ">${I.wa}</a>`:''}</div>`).join(''):'<div class="empty">עוד אין שיאים השבוע.</div>'}</div>`,()=>{},'סגירה');
 }
@@ -2009,9 +2968,23 @@ function trainerSelf(t){
     <div class="stats" style="margin-top:12px"><div class="stat"><b class="num">${mon.length}</b><span>אימונים החודש</span></div><div class="stat"><b class="num">${kgf(wk.reduce((a,w)=>a+w.vol,0))}</b><span>ק״ג השבוע</span></div><div class="stat"><b class="num">${ach.streak}</b><span>שבועות ברצף</span></div></div></div>
   ${t.live?awBanner(t):(day&&day.ex.length?`<button class="btn btn-primary btn-block aw-start" style="margin-top:14px" data-act="awStart">${mini(I.play,16)} התחלת אימון · ${esc(day.title)}</button>`:'')}
   ${weekStripBlock(t)}
+  ${readyCard(t)}
+  ${dayBodyCard(t)}
+  ${walkCard(t)}
+  ${recCard(t)}
+  ${stepsCard(t)}
+  ${waterCard(t)}
+  ${nutriCard(t)}
+  ${nutriCoach(t)}
+  <div class="h-sec"><span>תפריט תזונה שלי</span><button class="btn btn-ghost btn-sm" data-act="addFood">+ ארוחה</button></div>
+  ${foodBlock(t,true)}
+  <div class="card rec-card" style="margin-top:12px"><div class="row"><span class="rec-emo">🥗</span><div class="grow"><b>ספריית הארוחות</b><div class="small muted">${MEALS_ALL().length} ארוחות · קלוריות, חלבון ותמונות</div></div></div><div class="row" style="gap:8px;margin-top:12px"><button class="btn btn-primary grow" data-act="mealsOpen">צפייה בארוחות</button><button class="btn btn-ghost grow" data-act="tab" data-v="plans">ניהול והוספה</button></div></div>
+  ${goalsBlock(t)}
+  ${cardioBlock(t)}
   <div class="h-sec"><span>התוכנית שלי</span><span class="row" style="gap:6px"><button class="btn btn-ghost btn-sm" data-act="pdf">PDF</button><button class="btn btn-ghost btn-sm" data-act="timer">${I.timer} טיימר</button></span></div>
   ${planBlock(t,true)}
   ${achievementsBlock(t)}
+  ${perBar()}
   ${workoutsBlock(t)}
   ${rmBlock(t)}
   ${reportBlock(t)}
@@ -2026,7 +2999,7 @@ const HQ=[['heart','האם רופא אמר לך שיש לך בעיה בלב או
 const EXP=['בלי ניסיון','עד שנה','שנה עד 3 שנים','יותר מ-3 שנים'];
 /* השאלות שיקיר קבע (pub.hq) או ברירת המחדל. בכל הצהרה נשמר עותק של השאלות (health.qs) כדי שתמיד יוצג מה נשאל */
 const HQS=()=>{const h=PUB().hq;return Array.isArray(h)&&h.length?h.filter(x=>x&&x.k&&x.q):HQ.map(([k,q])=>({k,q}))};
-const hQs=h=>h&&Array.isArray(h.qs)&&h.qs.length?h.qs:HQS().map(x=>[x.k,x.q]);
+const hQs=h=>h&&Array.isArray(h.qs)&&h.qs.length?h.qs.map(x=>Array.isArray(x)?x:[x.k,x.q]):HQS().map(x=>[x.k,x.q]); // נשמר כ-[{k,q}]: Firestore לא מקבל מערך בתוך מערך
 const healthFlag=t=>!!(t.health&&t.health.q&&Object.values(t.health.q).some(Boolean));
 const healthOk=t=>!!(t.health||t.hpaper);
 function healthSheet(t){
@@ -2045,8 +3018,9 @@ function healthSheet(t){
     if(!fd['h-ok']){toast('צריך לאשר את ההצהרה');return false}
     if(!(fd['h-name']||'').trim()){toast('צריך למלא שם מלא');return false}
     const c=$('#sig');if(!c||!c.dataset.drawn){toast('צריך לחתום במסגרת');return false}
-    const me=T(t.id);me.health={d:today(),q:qq,qs,detail:det,exp:+fd['h-exp']||0,sex:fd['h-sex']||'',avail:(fd['h-avail']||'').trim(),name:fd['h-name'].trim(),sig:c.toDataURL('image/jpeg',.6),by:isCoach?'coach':'me'};
-    save(me,'health');toast('הצהרת הבריאות נשמרה ✓');
+    const me=T(t.id);me.health={d:today(),q:qq,qs:qs.map(([k,q])=>({k,q})),detail:det,exp:+fd['h-exp']||0,sex:fd['h-sex']||'',avail:(fd['h-avail']||'').trim(),name:fd['h-name'].trim(),sig:c.toDataURL('image/jpeg',.6),by:isCoach?'coach':'me'};
+    save(me,'health');toast('הצהרת הבריאות נשלחה ✓');
+    if(!isCoach)setTimeout(()=>sheet('ההצהרה נשלחה ליקיר ✓',`<p class="muted" style="margin-top:0">רוצה לשמור עותק חתום אצלך בטלפון?</p><button type="button" class="btn btn-primary btn-block" data-act="hPdf" data-id="${me.id}">${mini(I.download)} שמירת עותק (PDF)</button>`,()=>{},'לא עכשיו'),250);
   },'שליחה');
   initSig();
 }
@@ -2115,7 +3089,7 @@ async function healthPdfSheet(t){
   toast('מכין PDF…');
   try{const f=await healthPdf(t);pdfFile=f;const share=!!(navigator.canShare&&navigator.canShare({files:[f]})),url=URL.createObjectURL(f),filled=!!(t&&t.health);
     sheet('הצהרת בריאות · PDF',`<p class="muted small" style="margin-top:0">${filled?'ההצהרה החתומה, לשמירה או לשליחה.':'טופס עם הלוגו שלך. שולחים למתאמן, הוא ממלא, חותם ומחזיר צילום, ואז מסמנים ״מולא ✓״.'}</p>
-      <div class="stack">${share?'<button type="button" class="btn btn-primary btn-block" data-act="pdfShare">שליחה (וואטסאפ, מייל…)</button>':`<a class="btn btn-primary btn-block" href="${url}" download="${esc(f.name)}">הורדת הקובץ</a>`}
+      <div class="stack">${share?'<button type="button" class="btn btn-primary btn-block" data-act="pdfShare">שמירה או שליחה (וואטסאפ, מייל…)</button>':`<a class="btn btn-primary btn-block" href="${url}" download="${esc(f.name)}">הורדת הקובץ</a>`}
       ${t&&!filled&&t.phone?`<a class="btn btn-wa btn-block" target="_blank" rel="noopener" href="${waLink(t.phone,`היי ${firstName(t)}, שולח לך הצהרת בריאות. אשמח שתמלא/י, תחתום/י ותחזיר/י לי צילום 🙏 יקיר`)}">${mini(I.wa)} הודעה מוכנה למתאמן</a>`:''}
       ${t&&!filled&&!t.hpaper?`<button type="button" class="btn btn-ghost btn-block" data-act="hPaper" data-id="${t.id}">${mini(I.check)} כבר חזר חתום? סימון ״מולא״</button>`:''}</div>`,()=>{},'סגירה');
   }catch(e){console.error(e);toast('לא הצלחנו ליצור PDF. בדקו שיש אינטרנט ונסו שוב')}
@@ -2228,9 +3202,25 @@ function syncFixed(){
       t.fixed.filter(f=>+f.dow===dow).forEach(f=>{if(d===td&&f.time<=nowHM())return;if(t.sessions.some(x=>x.date===d&&x.time===f.time)||t.fixedSkip.includes(d+'|'+f.time))return;if(billOf(t)==='card'&&cardInfo(t).left<=0)return;t.sessions.push({id:uid(),date:d,time:f.time,by:'fixed'});add++})}
     if(add)save(t,'sessions');});
 }
+/* המחירון הכללי ב-pub/main.prices כדי שמתאמנים יוכלו לקרוא אותו (coach/settings סגור בפניהם). רק המחירים, בלי שום מידע על מתאמנים */
+function pubPrices(){const P=PRICES(),fmt={};FMTS.forEach(([k])=>{const f=P.fmt[k];fmt[k]={single:f.single,cards:f.cards.filter(c=>c.price),monthly:f.monthly}});return {plan:P.plan,online:P.online,fmt,show:(PUB().prices||{}).show!==false}}
+function syncPrices(){const n=pubPrices();if(JSON.stringify(n)===JSON.stringify(PUB().prices||null))return;DB.pub=Object.assign({},PUB(),{prices:n});api.set('pub','main',{prices:n})}
+function priceListHTML(){
+  const P=PUB().prices;if(!P||P.show===false)return '';
+  const row=(l,v,sub)=>`<div class="row small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span class="grow">${l}${sub?` <span class="muted">${sub}</span>`:''}</span><b class="num">${ils(v)}</b></div>`;
+  const blocks=FMTS.map(([k,n])=>{const f=(P.fmt||{})[k]||{},m=f.monthly||{},per=k==='solo'?'':' · למשתתף';
+    const r=(f.single?row('אימון בודד',f.single):'')+(f.cards||[]).map(c=>row(`כרטיסייה של ${c.size} אימונים`,c.price,f.single&&c.price/c.size<f.single?`(${ils(c.price/c.size)} לאימון)`:'')).join('')+[1,2,3,4,5].filter(x=>+m[x]).map(x=>row(`מנוי חודשי · ${x} בשבוע`,m[x])).join('');
+    return r?`<div class="card" style="margin-top:10px"><b>אימון ${n}</b><span class="small muted">${per}</span><div style="margin-top:6px">${r}</div></div>`:''}).join('');
+  const gen=(P.online?row('ליווי אונליין לחודש',P.online):'')+(P.plan?row('תוכנית אימונים בלבד',P.plan):'');
+  return blocks+(gen?`<div class="card" style="margin-top:10px"><b>עוד</b><div style="margin-top:6px">${gen}</div></div>`:'');
+}
+function priceListSheet(){
+  const h=priceListHTML();
+  sheet('המחירון של יקיר',h?`<p class="small muted" style="margin-top:0">המחירים הכלליים. לשאלות על מחיר מיוחד מדברים עם יקיר.</p>${h}`:'<div class="empty">המחירון עוד לא עודכן.</div>',()=>{},'סגירה');
+}
 function syncBusy(){
   /* רשימה (לא מפה): מערך מוחלף בשלמותו בשמירה עם merge, מפה הייתה משאירה תאריכים ישנים ונכנסת ללולאה */
-  if(!POL().wait)return;const td=today(),to=addDays(td,14);
+  const td=today(),to=addDays(td,14); // תמיד (לא רק עם רשימת המתנה): שעה שמישהו קבע חסומה לשאר המתאמנים
   const b=[...new Set(allSessions().filter(x=>x.date>=td&&x.date<=to&&x.st!=='late').map(x=>x.date+'|'+x.time))].sort();
   const old=Array.isArray(PUB().busy)?PUB().busy:[];if(JSON.stringify(b)===JSON.stringify(old))return;DB.pub=Object.assign({},PUB(),{busy:b});api.set('pub','main',{busy:b});
 }
@@ -2245,7 +3235,7 @@ function fixedBlock(t){
 function cycleInfo(t){const c=t.cycle;if(!c||!c.on||!c.start)return null;const n=Math.max(0,Math.floor((parse(today())-parse(c.start))/6048e5)),weeks=Math.max(2,+c.weeks||6),wk=n%weeks+1,de=+c.deload||0,dl=de>0&&wk%de===0;
   const f=dl?1-(+c.dpct||10)/100:1+(+c.step||2.5)/100*(wk-1-(de>0?Math.floor((wk-1)/de):0));return {wk,weeks,dl,f}}
 const roundKg=x=>x>=20?Math.round(x/2.5)*2.5:Math.round(x*2)/2;
-const adjKg=(t,kg)=>{const ci=cycleInfo(t);return ci&&+kg?roundKg(+kg*ci.f):kg};
+const adjKg=(t,kg)=>{const m=manualDL(t);if(m&&+kg)return roundKg(+kg*(1-(+m.pct||40)/100));const ci=cycleInfo(t);return ci&&+kg?roundKg(+kg*ci.f):kg};
 function cycleSheet(t){
   const c=Object.assign({on:false,weeks:6,step:2.5,deload:4,dpct:10,start:weekStart(today())},t.cycle||{});
   sheet('מחזוריות בתוכנית',`<p class="small muted" style="margin-top:0">המשקלים בתוכנית עולים לבד כל שבוע, ובשבוע הקלה יורדים. המשקל שנכתב בכל תרגיל הוא משקל הבסיס של שבוע 1.</p>
@@ -2282,7 +3272,7 @@ async function cmpImage(t){
   const cover=(im,x,y,w,h)=>{if(!im)return;const s2=Math.max(w/im.width,h/im.height),sw=w/s2,sh=h/s2;g.drawImage(im,(im.width-sw)/2,(im.height-sh)/2,sw,sh,x,y,w,h)};
   cover(ia,40,170,490,900);cover(ib,550,170,490,900);
   const T2=(s2,x,y,f,col)=>{g.font=f;g.fillStyle=col;g.textAlign='center';g.direction='rtl';g.fillText(s2,x,y)};
-  T2(cleanName(t.name),W/2,110,'700 48px Rubik,Heebo,Arial','#f5f5f4');T2('לפני · '+fmtShort(A.d),285,1130,'600 40px Rubik,Heebo,Arial','#9a9aa0');T2('אחרי · '+fmtShort(B.d),795,1130,'600 40px Rubik,Heebo,Arial','#ff6b2c');
+  T2(cleanName(t.name),W/2,110,'700 48px Rubik,Heebo,Arial','#f5f5f4');T2('לפני · '+fmtShort(A.d),285,1130,'600 40px Rubik,Heebo,Arial','#9a9aa0');T2('אחרי · '+fmtShort(B.d),795,1130,'600 40px Rubik,Heebo,Arial','#ee6c33');
   if(logo){const lw=380,lh=lw*logo.height/logo.width;g.drawImage(logo,(W-lw)/2,H-lh-40,lw,lh)}
   return await new Promise(r=>c.toBlob(b=>r(b?new File([b],'yakir-levi-before-after.jpg',{type:'image/jpeg'}):null),'image/jpeg',.9));
 }
@@ -2295,9 +3285,9 @@ function reportData(t,ym){
 }
 async function reportImage(t,ym){
   const r=reportData(t,ym);try{await Promise.all(['800 40px Rubik','600 40px Rubik','500 40px Rubik'].map(f=>document.fonts.load(f)))}catch(e){}
-  const logo=await loadImg('logo-dark.png'),W=1080,H=1920,A='#ff6b2c',FG='#f5f5f4',MU='#9a9aa0',F=(w,px)=>`${w} ${px}px Rubik,Heebo,Arial,sans-serif`;
+  const logo=await loadImg('logo-dark.png'),W=1080,H=1920,A='#ee6c33',FG='#f5f5f4',MU='#9a9aa0',F=(w,px)=>`${w} ${px}px Rubik,Heebo,Arial,sans-serif`;
   const c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');g.fillStyle='#0a0a0b';g.fillRect(0,0,W,H);
-  const gr=g.createRadialGradient(W/2,600,0,W/2,600,980);gr.addColorStop(0,'rgba(255,107,44,.26)');gr.addColorStop(1,'rgba(255,107,44,0)');g.fillStyle=gr;g.fillRect(0,0,W,H);
+  const gr=g.createRadialGradient(W/2,600,0,W/2,600,980);gr.addColorStop(0,'rgba(238,108,51,.26)');gr.addColorStop(1,'rgba(238,108,51,0)');g.fillStyle=gr;g.fillRect(0,0,W,H);
   const T2=(s2,x,y,f,col)=>{g.font=f;g.fillStyle=col;g.textAlign='center';g.direction='rtl';g.fillText(s2,x,y)};
   const rr=(x,y,w,h,rad)=>{g.beginPath();g.moveTo(x+rad,y);g.arcTo(x+w,y,x+w,y+h,rad);g.arcTo(x+w,y+h,x,y+h,rad);g.arcTo(x,y+h,x,y,rad);g.arcTo(x,y,x+w,y,rad);g.closePath()};
   T2(cleanName(t.name),W/2,150,F(600,42),FG);T2('הדוח של',W/2,320,F(500,52),MU);T2(ymName(ym),W/2,420,F(800,96),FG);
@@ -2305,7 +3295,7 @@ async function reportImage(t,ym){
   tiles.forEach(([v,l,col],i)=>{const x=100+(1-i%2)*450,y=520+Math.floor(i/2)*330;rr(x,y,430,300,50);g.fillStyle='#151517';g.fill();T2(v,x+215,y+170,F(800,96),col);T2(l,x+215,y+240,F(500,38),MU)});
   let y=1240;if(r.like){T2(r.like.emo+'  '+r.like.text,W/2,y,F(600,46),A);y+=80}
   if(r.mus.length){T2('הכי עבדו: '+r.mus.map(([k])=>MUSN[k]).join(' · '),W/2,y,F(500,42),FG);y+=80}
-  r.recs.slice(-3).reverse().forEach(x=>{T2(`🏅 ${x.type==='vol'?'שיא נפח':x.ex} · ${kgf(x.val)} ק״ג`,W/2,y,F(500,40),MU);y+=62});
+  r.recs.slice(-3).reverse().forEach(x=>{T2(`🏅 ${x.type==='vol'?'שיא נפח':x.type==='reps'?'שיא חזרות · '+x.ex:x.ex} · ${x.type==='reps'?x.val+' חזרות':kgf(x.val)+' ק״ג'}`,W/2,y,F(500,40),MU);y+=62});
   if(logo){const lw=440,lh=lw*logo.height/logo.width;g.drawImage(logo,(W-lw)/2,H-lh-90,lw,lh)}
   return {url:c.toDataURL('image/jpeg',.85),file:await new Promise(res=>c.toBlob(b=>res(b?new File([b],`yakir-levi-report-${ym}.jpg`,{type:'image/jpeg'}):null),'image/jpeg',.92)),r};
 }
@@ -2321,13 +3311,13 @@ const eatOf=(t,d)=>(Array.isArray(t.eat)?t.eat:[]).filter(e=>e.d===d);
 function nutriCard(t){
   const d=today(),es=eatOf(t,d),k=es.reduce((a,e)=>a+(+e.k||0),0),p=es.reduce((a,e)=>a+(+e.p||0),0),m=t.macro||{};
   const bar=(v,goal,l,u)=>`<div class="nut-row"><div class="row small"><b class="grow">${l}</b><span class="num">${kgf(v)}${goal?' / '+kgf(goal):''} ${u}</span></div><div class="bar"><i style="width:${goal?Math.min(100,v/goal*100):0}%"></i></div></div>`;
-  return `<div class="h-sec"><span>תזונה היום</span><button class="btn btn-ghost btn-sm" data-act="eatAdd">+ הוספה</button></div><div class="card">
-    ${bar(k,+m.kcal,'קלוריות','')}${bar(p,+m.prot,'חלבון','גרם')}${!m.kcal&&!m.prot?'<div class="small muted">יקיר עוד לא קבע לך יעד יומי, אבל אפשר כבר לרשום.</div>':''}
+  return `<div class="h-sec"><span>תזונה היום</span><span class="row" style="gap:6px"><button class="btn btn-ghost btn-sm" data-act="scanOpen">${mini(I.cam,14)} סריקה</button><button class="btn btn-ghost btn-sm" data-act="eatAdd">+ הוספה</button></span></div><div class="card">
+    ${bar(k,+m.kcal,'קלוריות','')}${bar(p,+m.prot,'חלבון','גרם')}${!m.kcal&&!m.prot?(t.self?'<div class="small muted">קבעו יעד יומי למטה, בבלוק ״יעדי תזונה״.</div>':'<div class="small muted">יקיר עוד לא קבע לך יעד יומי, אבל אפשר כבר לרשום.</div>'):''}
     ${es.length?`<div class="wo-sets" style="margin-top:10px">${es.map(e=>`<span class="wo-set">${esc(e.n||'ארוחה')} · ${e.k||0} קק״ל · ${e.p||0} ג׳<button data-act="eatDel" data-v="${t.eat.indexOf(e)}" aria-label="מחיקה">${I.x}</button></span>`).join('')}</div>`:''}</div>`;
 }
 function nutriCoach(t){
   const m=t.macro||{},days=[...Array(7)].map((_,i)=>addDays(today(),-i)),logged=days.map(d=>eatOf(t,d)).filter(x=>x.length),avg=f=>logged.length?Math.round(logged.reduce((a,es)=>a+es.reduce((x,e)=>x+(+e[f]||0),0),0)/logged.length):0;
-  return `<div class="h-sec"><span>יעדי תזונה</span>${t.features.nutri?'':'<span class="chip">המתאמן עוד לא הפעיל</span>'}</div><div class="card"><div class="two">${fld('mc-k','קלוריות ביום','type="number" min="0" inputmode="numeric" data-act="macroSet" data-v="kcal"',m.kcal||'')}${fld('mc-p','חלבון ביום (גרם)','type="number" min="0" inputmode="numeric" data-act="macroSet" data-v="prot"',m.prot||'')}</div>${logged.length?`<div class="small muted">ממוצע ב-${logged.length} ימים שנרשמו השבוע: <b style="color:var(--fg)">${avg('k')}</b> קק״ל · <b style="color:var(--fg)">${avg('p')}</b> ג׳ חלבון</div>`:''}</div>`;
+  return `<div class="h-sec"><span>יעדי תזונה</span>${t.features.nutri||t.self?'':'<span class="chip">המתאמן עוד לא הפעיל</span>'}</div><div class="card"><div class="two">${fld('mc-k','קלוריות ביום','type="number" min="0" inputmode="numeric" data-act="macroSet" data-v="kcal"',m.kcal||'')}${fld('mc-p','חלבון ביום (גרם)','type="number" min="0" inputmode="numeric" data-act="macroSet" data-v="prot"',m.prot||'')}</div><div class="field"><label for="mc-g">מטרה תזונתית (לארוחות המומלצות)</label><select id="mc-g" data-act="mgoalSet"><option value="">לא נקבעה</option>${MGOALS.map(([k,n])=>`<option value="${k}" ${t.mgoal===k?'selected':''}>${n}</option>`).join('')}</select></div>${logged.length?`<div class="small muted">ממוצע ב-${logged.length} ימים שנרשמו השבוע: <b style="color:var(--fg)">${avg('k')}</b> קק״ל · <b style="color:var(--fg)">${avg('p')}</b> ג׳ חלבון</div>`:''}</div>`;
 }
 const HAB_PRESETS=[{id:'steps',n:'צעדים',type:'num',target:8000,unit:'צעדים'},{id:'sleep',n:'שינה',type:'num',target:7,unit:'שעות'},{id:'vit',n:'ויטמינים / תוספים',type:'chk'},{id:'stretch',n:'מתיחות',type:'chk'},{id:'protein',n:'עמדתי ביעד החלבון',type:'chk'},{id:'nosugar',n:'בלי מתוקים',type:'chk'}];
 const habLog=t=>((t.habits||{}).log)||[];
@@ -2396,7 +3386,9 @@ function logSheet(tr,v,day){
   },'רישום');
 }
 function musPicker(m,auto){
-  return `<div class="field"><label>שרירים שעובדים <span class="muted" style="font-weight:400">· לחיצה: עיקרי ← משני ← בלי</span></label><div class="mus-pick" id="mus-pick">${MUS.map(([k,n])=>`<button type="button" class="mchip ${m.p.includes(k)?'p':m.s.includes(k)?'s':''}" data-act="musCycle" data-v="${k}">${n}</button>`).join('')}</div><input type="hidden" name="e-mus" id="e-mus" value="${esc(JSON.stringify(m))}"><span class="small muted" id="mus-hint">${auto?'סימנו לפי שם התרגיל. אפשר לשנות.':''}</span></div>`;
+  return `<div class="field"><label>שרירים שעובדים <span class="muted" style="font-weight:400">· לחיצה: עיקרי ← משני ← בלי</span></label><div class="mus-pick" id="mus-pick">${MUS.map(([k,n])=>`<button type="button" class="mchip ${m.p.includes(k)?'p':m.s.includes(k)?'s':''}" data-act="musCycle" data-v="${k}">${n}</button>`).join('')}</div><input type="hidden" name="e-mus" id="e-mus" value="${esc(JSON.stringify(m))}"><span class="small muted" id="mus-hint">${auto?'סימנו לפי שם התרגיל. אפשר לשנות.':''}</span><div id="mus-prev">${bodyMap(bodyMus(m),false,true)}</div></div>`;
+}
+function refreshMusPrev(){const h=$('#e-mus'),b=$('#mus-prev');if(h&&b){try{b.innerHTML=bodyMap(bodyMus(JSON.parse(h.value)),false,true)}catch(e){}}
 }
 function forgotSheet(){
   const em=(($('#a-email')||{}).value||'').trim();
@@ -2456,8 +3448,8 @@ function renewSheet(tr){
   sheet('חידוש כרטיסייה',`<p class="small muted" style="margin-top:0">${esc(FMTN[fmtOf(tr)])}${+tr.rate?' · מחיר מיוחד '+ils(tr.rate):+tr.disc?` · הנחה ${tr.disc}%`:''}</p>${F.cards.some(c=>c.price)?`<div class="cpick">${F.cards.map(c=>`<button type="button" class="pill" data-act="cardPick" data-v="${c.size}|${cardPriceFor(tr,c.size)||''}">${c.size} אימונים${c.price?' · '+ils(cardPriceFor(tr,c.size)):''}</button>`).join('')}</div>`:''}<div class="two">${fld('c-size','מספר אימונים','type="number" min="1" max="100" inputmode="numeric" required data-act="cardSize" data-fmt="'+fmtOf(tr)+'" data-tid="'+tr.id+'"',sz)}${fld('c-price','מחיר (₪)','type="number" min="0" inputmode="numeric"',cardPriceFor(tr,sz)||tr.card.price||'')}</div><div class="item" style="margin-bottom:12px"><label for="c-paid" class="grow">שולם כבר</label><label class="switch"><input type="checkbox" id="c-paid" name="c-paid"><span></span></label></div><p class="small muted">הספירה תתחיל מהיום. אימונים שכבר נקבעו מהיום והלאה ייספרו בכרטיסייה החדשה.</p>`,fd=>{
     const n=+fd['c-size'];if(!(n>0))return false;
     tr.cardHistory=tr.cardHistory.concat([Object.assign({},tr.card,{used:cardInfo(tr).used})]);
-    tr.card={size:n,start:today(),price:+fd['c-price']||0,paid:!!fd['c-paid'],paidDate:fd['c-paid']?today():''};tr.renewReq=false;
-    save(tr,'card','cardHistory','renewReq');toast('הכרטיסייה חודשה');
+    tr.card={size:n,start:today(),price:+fd['c-price']||0,paid:!!fd['c-paid'],paidDate:fd['c-paid']?today():''};tr.renewReq=false;tr.renewPay=null;
+    save(tr,'card','cardHistory','renewReq','renewPay');toast('הכרטיסייה חודשה');
   },'חידוש');
 }
 function sessionSheet(tid){
@@ -2470,21 +3462,26 @@ function sessionSheet(tid){
     waNext('האימון נקבע ✅',`רוצה לעדכן את ${esc(firstName(t))} בוואטסאפ?`,t.phone,`היי ${firstName(t)}, קבעתי לך אימון ב${fmt(fd['s-date'])} בשעה ${fd['s-time']} 💪 יקיר`,'שליחת עדכון בוואטסאפ');
   },'קביעה');
 }
-function exSheet(t,day,ex){
-  sheet(ex?'עריכת תרגיל':'תרגיל חדש',fld('e-name','שם התרגיל','required list="ex-lib" autocomplete="off"',ex?ex.name:'')+`<datalist id="ex-lib">${libNames().map(n=>`<option value="${esc(n)}">`).join('')}</datalist>`+`<div class="two">${fld('e-sets','סטים','type="number" min="1" inputmode="numeric"',ex?ex.sets:3)}${fld('e-reps','חזרות','',ex?ex.reps:'10')}</div>`+fld('e-kg','משקל (ק״ג)','type="number" step="0.25" min="0" inputmode="decimal" placeholder="לא חובה"',hasKg(ex)?ex.kg:'')+fld('e-note','הערה','placeholder="מנוחה 90 שניות, קצב איטי…"',ex?ex.note:'')+`<div class="item" style="margin-bottom:12px"><label for="e-ss" class="grow"><b>סופר-סט</b><div class="small muted">מבצעים ברצף עם התרגיל שלפניו, בלי מנוחה ביניהם</div></label><label class="switch"><input type="checkbox" id="e-ss" name="e-ss" ${ex&&ex.ss?'checked':''}><span></span></label></div>`+musPicker(ex&&ex.mus&&ex.mus.p&&ex.mus.p.length?ex.mus:guessMus(ex?ex.name:''),!(ex&&ex.mus))+fld('e-video','קישור לסרטון הדגמה (לא חובה)','type="url" dir="ltr" inputmode="url" placeholder="https://youtu.be/…"',ex?ex.video||'':'')+'<p class="small muted" style="margin-top:-6px">אפשר להדביק קישור מיוטיוב, מאינסטגרם או מטיקטוק.</p>'+`<div class="item" style="margin-bottom:12px"><label for="e-lib" class="grow"><b>שמירה בספרייה שלי</b><div class="small muted">בפעם הבאה שכותבים את השם, הסרטון, ההערה והשרירים יתמלאו לבד</div></label><label class="switch"><input type="checkbox" id="e-lib" name="e-lib" checked><span></span></label></div>`,fd=>{
+function exSheet(t,day,ex,pre){
+  const src=ex||pre;
+  sheet(ex?'עריכת תרגיל':pre?'הוספה לתוכנית':'תרגיל חדש',(pre?`<div class="field"><label for="e-day">לאיזה יום בתוכנית</label><select id="e-day" name="e-day">${t.plan.map((p,i)=>`<option value="${i}" ${p===day?'selected':''}>${esc(p.title)}</option>`).join('')}</select></div>`:'')+fld('e-name','שם התרגיל','required list="ex-lib" autocomplete="off"',src?src.name:'')+`<datalist id="ex-lib">${libNames().map(n=>`<option value="${esc(n)}">`).join('')}</datalist>`+`<div class="two">${fld('e-sets','סטים','type="number" min="1" inputmode="numeric"',src?src.sets:3)}${fld('e-reps','חזרות','',src?src.reps:'10')}</div>`+fld('e-kg','משקל (ק״ג)','type="number" step="0.25" min="0" inputmode="decimal" placeholder="לא חובה"',hasKg(src)?src.kg:'')+fld('e-note','הערה','placeholder="מנוחה 90 שניות, קצב איטי…"',src?src.note:'')+`<div class="item" style="margin-bottom:12px"><label for="e-ss" class="grow"><b>סופר-סט</b><div class="small muted">מבצעים ברצף עם התרגיל שלפניו, בלי מנוחה ביניהם</div></label><label class="switch"><input type="checkbox" id="e-ss" name="e-ss" ${src&&src.ss?'checked':''}><span></span></label></div>`+musPicker(src&&src.mus&&src.mus.p&&src.mus.p.length?src.mus:guessMus(src?src.name:''),!(src&&src.mus))+`<div class="field"><label for="e-img">תמונה או סרטון קצר שחוזר על עצמו (לא חובה)</label><input id="e-img" name="e-img" type="url" dir="ltr" inputmode="url" placeholder="https://… (תמונה, GIF או mp4)" value="${esc(src?src.img||'':'')}">${cldOn()?`<label class="btn btn-ghost btn-sm upload" style="margin-top:8px">${mini(I.cam,14)} העלאה מהטלפון<input type="file" id="e-imgfile" accept="image/*,video/*"></label><span class="small muted" id="e-imgst"></span>`:'<span class="small muted">בלי חשבון Cloudinary אפשר להדביק קישור לתמונה.</span>'}</div>`+fld('e-video','קישור לסרטון הדגמה (לא חובה)','type="url" dir="ltr" inputmode="url" placeholder="https://youtu.be/…"',src?src.video||'':'')+'<p class="small muted" style="margin-top:-6px">אפשר להדביק קישור מיוטיוב, מאינסטגרם או מטיקטוק.</p>'+`<div class="item" style="margin-bottom:12px"><label for="e-lib" class="grow"><b>שמירה בספרייה שלי</b><div class="small muted">בפעם הבאה שכותבים את השם, הסרטון, ההערה והשרירים יתמלאו לבד</div></label><label class="switch"><input type="checkbox" id="e-lib" name="e-lib" checked><span></span></label></div>`,fd=>{
     if(!fd['e-name'].trim())return false;
     let video=(fd['e-video']||'').trim();if(video&&!/^https?:\/\//i.test(video))video='https://'+video;
     if(video){try{new URL(video)}catch(x){toast('הקישור לסרטון לא תקין');return false}}
     const kg=String(fd['e-kg']||'').trim();
     let mus;try{mus=JSON.parse(fd['e-mus']||'')}catch(x){}if(!mus||!Array.isArray(mus.p))mus=guessMus(fd['e-name']);
-    const o={name:fd['e-name'].trim(),sets:+fd['e-sets']||3,reps:fd['e-reps']||'10',kg:kg!==''&&+kg>=0?+kg:'',mus:{p:mus.p,s:mus.s},note:fd['e-note']||'',video,ss:!!fd['e-ss']};
-    if(ex)Object.assign(ex,o);else day.ex.push(Object.assign({id:uid()},o));save(t,'plan');
-    if(fd['e-lib']&&(o.video||o.note))saveSettings({exlib:EXLIB().filter(x=>x.name!==o.name).concat([{name:o.name,mus:o.mus,video:o.video,note:o.note}])});
+    let img=(fd['e-img']||'').trim();if(img&&!/^https?:\/\//i.test(img)){toast('הקישור לתמונה לא תקין');return false}
+    const o={name:fd['e-name'].trim(),img,sets:+fd['e-sets']||3,reps:fd['e-reps']||'10',kg:kg!==''&&+kg>=0?+kg:'',mus:{p:mus.p,s:mus.s},note:fd['e-note']||'',video,ss:!!fd['e-ss']};
+    const dd=pre?(t.plan[+fd['e-day']]||day):day;let ik=['plan'];
+    if(pre&&pre.ideaId){const it=t.ideas.find(x=>x.id===pre.ideaId);if(it){it.st='added';it.day=dd.title;ik.push('ideas')}}
+    if(ex)Object.assign(ex,o);else dd.ex.push(Object.assign({id:uid()},o));save(t,...ik);if(pre)toast('התרגיל נוסף לתוכנית');
+    if(fd['e-lib']&&(o.video||o.note||o.img))saveSettings({exlib:EXLIB().filter(x=>x.name!==o.name).concat([{name:o.name,mus:o.mus,video:o.video,note:o.note,img:o.img}])});
   });
   const nm=$('#e-name'),h=$('#e-mus');
-  if(nm)nm.addEventListener('change',()=>{const L=EXLIB().find(x=>x.name===nm.value.trim());if(!L)return;const vi=$('#e-video'),no=$('#e-note');if(vi&&!vi.value&&L.video)vi.value=L.video;if(no&&!no.value&&L.note)no.value=L.note;
-    if(h&&!h.dataset.touched&&L.mus){h.value=JSON.stringify(L.mus);document.querySelectorAll('#mus-pick .mchip').forEach(b=>{const k=b.dataset.v;b.className='mchip '+(L.mus.p.includes(k)?'p':(L.mus.s||[]).includes(k)?'s':'')})}toast('מולא מהספרייה שלך')});
-  if(nm&&h)nm.addEventListener('input',()=>{if(h.dataset.touched)return;const g=guessMus(nm.value);h.value=JSON.stringify(g);document.querySelectorAll('#mus-pick .mchip').forEach(b=>{const k=b.dataset.v;b.className='mchip '+(g.p.includes(k)?'p':g.s.includes(k)?'s':'')});$('#mus-hint').textContent=g.p.length?'סימנו לפי שם התרגיל. אפשר לשנות.':''});
+  if(nm)nm.addEventListener('change',()=>{const L=EXLIB().find(x=>x.name===nm.value.trim());if(!L)return;const vi=$('#e-video'),no=$('#e-note');if(vi&&!vi.value&&L.video)vi.value=L.video;const im=$('#e-img');if(im&&!im.value&&L.img)im.value=L.img;if(no&&!no.value&&L.note)no.value=L.note;
+    if(h&&!h.dataset.touched&&L.mus){h.value=JSON.stringify(L.mus);document.querySelectorAll('#mus-pick .mchip').forEach(b=>{const k=b.dataset.v;b.className='mchip '+(L.mus.p.includes(k)?'p':(L.mus.s||[]).includes(k)?'s':'')});refreshMusPrev()}toast('מולא מהספרייה שלך')});
+  const fi=$('#e-imgfile');if(fi)fi.addEventListener('change',()=>{const f=fi.files[0],st=$('#e-imgst');if(!f)return;uploadVideo(f,q=>{st.textContent='מעלה… '+Math.round(q*100)+'%'},'auto').then(u=>{$('#e-img').value=u;st.textContent='הועלה ✓'}).catch(()=>{st.textContent='ההעלאה נכשלה, אפשר להדביק קישור'})});
+  if(nm&&h)nm.addEventListener('input',()=>{if(h.dataset.touched)return;const g=guessMus(nm.value);h.value=JSON.stringify(g);document.querySelectorAll('#mus-pick .mchip').forEach(b=>{const k=b.dataset.v;b.className='mchip '+(g.p.includes(k)?'p':g.s.includes(k)?'s':'')});$('#mus-hint').textContent=g.p.length?'סימנו לפי שם התרגיל. אפשר לשנות.':'';refreshMusPrev()});
 }
 function foodSheet(t,m){
   sheet(m?'עריכת ארוחה':'ארוחה חדשה',fld('m-meal','ארוחה','required placeholder="בוקר / ביניים / צהריים / ערב"',m?m.meal:'')+`<div class="field"><label for="m-text">מה אוכלים</label><textarea id="m-text" name="m-text" required>${esc(m?m.text:'')}</textarea></div>`,fd=>{
